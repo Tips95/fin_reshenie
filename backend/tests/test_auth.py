@@ -13,6 +13,7 @@ def test_parse_user_role_accepts_name_and_value():
     assert parse_user_role(UserRole.MANAGER) is UserRole.MANAGER
     assert parse_user_role("call_center") is UserRole.CALL_CENTER
     assert parse_user_role("CALL_CENTER") is UserRole.CALL_CENTER
+    assert parse_user_role("operator") is UserRole.OPERATOR
 
 
 def test_login_loads_user_when_role_stored_as_enum_name():

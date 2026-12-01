@@ -63,14 +63,14 @@ def ensure_client_read_access(db: Session, user: User, client_id: UUID) -> Clien
 
 
 def ensure_client_write_access(db: Session, user: User, client_id: UUID) -> Client:
-    if user.role in (UserRole.CALL_CENTER, UserRole.COLLECTOR):
+    if user.role in (UserRole.CALL_CENTER, UserRole.COLLECTOR, UserRole.OPERATOR):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     return ensure_client_read_access(db, user, client_id)
 
 
 def ensure_schedule_write_access(db: Session, user: User, client_id: UUID) -> Client:
     """Правка графика: менеджеры офиса и коллектор (с аудитом), без прав на карточку целиком."""
-    if user.role == UserRole.CALL_CENTER:
+    if user.role in (UserRole.CALL_CENTER, UserRole.OPERATOR):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     if user.role == UserRole.COLLECTOR:
         return ensure_client_read_access(db, user, client_id)
@@ -82,6 +82,11 @@ def ensure_bankruptcy_client_module(user: User) -> None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Исполнитель работает только с разделом «Гражданские дела»",
+        )
+    if user.role == UserRole.OPERATOR:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Колл-центр работает с лидами: запись на приём и закрепление за менеджером",
         )
 
 

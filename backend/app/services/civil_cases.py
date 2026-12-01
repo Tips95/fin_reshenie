@@ -8,6 +8,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.civil_case import CivilCase, CivilCaseDocument, CivilCaseMovement, CivilCasePayment
+from app.models.client import CIVIL_CALL_CENTER_SHARE
+from app.models.client_questionnaire import ClientQuestionnaire
 from app.models.enums import (
     AuditAction,
     CivilCaseDocumentKind,
@@ -30,6 +32,7 @@ from app.schemas.civil_case import (
     CivilCaseUpdate,
 )
 from app.services.audit import log_audit
+from app.services.client_duplicates import phones_equivalent
 from app.services.file_storage import (
     civil_case_document_key,
     delete_civil_case_files,
@@ -275,7 +278,7 @@ def list_civil_cases(
             selectinload(CivilCase.payments),
         )
         .where(CivilCase.organization_id == user.organization_id)
-        .order_by(CivilCase.appeal_date.desc(), CivilCase.created_at.desc())
+        .order_by(CivilCase.created_at.desc(), CivilCase.appeal_date.desc())
     )
     if user.role == UserRole.EXECUTOR:
         stmt = stmt.where(CivilCase.assigned_executor_id == user.id)
@@ -287,6 +290,32 @@ def list_civil_cases(
             or_(CivilCase.full_name.ilike(term), CivilCase.phone.ilike(term))
         )
     return list(db.scalars(stmt).unique())
+
+
+def brought_by_id_for_phone(db: Session, organization_id: UUID, phone: str) -> UUID | None:
+    """Явка с признаком колл-центра на лиде с тем же телефоном."""
+    if not (phone or "").strip():
+        return None
+    rows = db.scalars(
+        select(ClientQuestionnaire)
+        .where(
+            ClientQuestionnaire.organization_id == organization_id,
+            ClientQuestionnaire.brought_by_id.is_not(None),
+        )
+        .order_by(ClientQuestionnaire.updated_at.desc())
+    )
+    for row in rows:
+        if phones_equivalent(row.phone or "", phone):
+            return row.brought_by_id
+    return None
+
+
+def _attach_call_center(db: Session, case: CivilCase) -> None:
+    if case.brought_by_id is not None:
+        return
+    found = brought_by_id_for_phone(db, case.organization_id, case.phone)
+    if found is not None:
+        case.brought_by_id = found
 
 
 def create_civil_case(db: Session, user: User, payload: CivilCaseCreate) -> CivilCase:
@@ -316,6 +345,7 @@ def create_civil_case(db: Session, user: User, payload: CivilCaseCreate) -> Civi
         subject=payload.subject,
         stage=CivilCaseStage.INTAKE,
     )
+    _attach_call_center(db, case)
     db.add(case)
     db.flush()
     log_audit(
@@ -383,6 +413,7 @@ def update_civil_case(db: Session, user: User, case_id: UUID, payload: CivilCase
             )
             setattr(case, field, value)
 
+    _attach_call_center(db, case)
     sync_civil_case_stage(case)
     db.commit()
     return get_organization_civil_case(db, case_id=case.id, user=user)
@@ -652,6 +683,12 @@ def to_civil_case_brief(case: CivilCase) -> CivilCaseBrief:
         assigned_executor_name=case.executor.full_name if case.executor else None,
         concluding_manager_id=case.concluding_manager_id,
         concluding_manager_name=case.concluding_manager.full_name if case.concluding_manager else None,
+        brought_by_id=case.brought_by_id,
+        call_center_fee=(
+            (case.price * CIVIL_CALL_CENTER_SHARE).quantize(Decimal("0.01"))
+            if case.brought_by_id is not None
+            else None
+        ),
         created_by_id=case.created_by_id,
         created_by_name=case.created_by.full_name if case.created_by else None,
         documents_prepared_at=case.documents_prepared_at,

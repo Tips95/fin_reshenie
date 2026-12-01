@@ -7,6 +7,7 @@ import { AppShell } from "@/components/AppShell";
 import { LoadingState } from "@/components/ui";
 import {
   isAgentPath,
+  isCallOperator,
   isCollectionStaff,
   isCollector,
   isRemoteAgent,
@@ -40,6 +41,12 @@ export function ProtectedLayout({ children }: { children: React.ReactNode }) {
     }
     if (isCollectionStaff(user) && pathname === "/") {
       router.replace(legalHomePath(user));
+      return;
+    }
+    if (isCallOperator(user)) {
+      const onLeads =
+        pathname.startsWith("/questionnaires") && !pathname.startsWith("/questionnaires/stats");
+      if (!onLeads) router.replace("/questionnaires");
       return;
     }
     if (isCollector(user)) {

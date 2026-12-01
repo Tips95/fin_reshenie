@@ -11,10 +11,12 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.time import local_today
 from app.models.client_questionnaire import ClientQuestionnaire
+from app.models.enums import LeadStatus, UserRole
 from app.models.notification import Notification
 from app.models.user import User
-from app.schemas.notification import NotificationList, NotificationResponse
+from app.schemas.notification import NotificationList, NotificationResponse, TodayAppointment
 
 LIST_LIMIT = 30
 BODY_PREVIEW = 200
@@ -162,6 +164,74 @@ def unread_count(db: Session, user: User) -> int:
     )
 
 
+_VISIT_STATUSES = (
+    LeadStatus.NEW,
+    LeadStatus.IN_PROGRESS,
+    LeadStatus.NO_ANSWER,
+)
+
+
+def _today_visit_filters(user: User):
+    filters = [
+        ClientQuestionnaire.organization_id == user.organization_id,
+        ClientQuestionnaire.appointment_at == local_today(),
+        ClientQuestionnaire.lead_status.in_(_VISIT_STATUSES),
+        ClientQuestionnaire.showed_at.is_(None),
+    ]
+    if user.role in {UserRole.OPERATOR, UserRole.OWNER}:
+        return tuple(filters)
+    if user.role in {UserRole.MANAGER, UserRole.HEAD_MANAGER}:
+        filters.append(ClientQuestionnaire.appointment_confirmed_at.is_not(None))
+        if user.role == UserRole.MANAGER:
+            filters.append(ClientQuestionnaire.assigned_manager_id == user.id)
+        return tuple(filters)
+    return None
+
+
+def today_appointment_count(db: Session, user: User) -> int:
+    """Сегодняшние визиты: колл-центру все, менеджеру только подтверждённые его."""
+    filters = _today_visit_filters(user)
+    if filters is None:
+        return 0
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(ClientQuestionnaire)
+            .where(*filters)
+        )
+        or 0
+    )
+
+
+def list_today_appointments(db: Session, user: User) -> list[TodayAppointment]:
+    filters = _today_visit_filters(user)
+    if filters is None:
+        return []
+    rows = db.scalars(
+        select(ClientQuestionnaire)
+        .options(joinedload(ClientQuestionnaire.assigned_manager))
+        .where(*filters)
+        .order_by(ClientQuestionnaire.full_name, ClientQuestionnaire.phone)
+        .limit(100)
+    ).unique().all()
+    items: list[TodayAppointment] = []
+    for item in rows:
+        name = (item.full_name or "").strip() or item.phone
+        manager = item.assigned_manager.full_name if item.assigned_manager is not None else None
+        items.append(
+            TodayAppointment(
+                questionnaire_id=item.id,
+                full_name=name,
+                phone=item.phone,
+                appointment_note=item.appointment_note,
+            assigned_manager_name=manager,
+            link=f"/questionnaires/{item.id}",
+            needs_confirm=item.appointment_confirmed_at is None,
+        )
+        )
+    return items
+
+
 def list_notifications(db: Session, user: User, *, limit: int = LIST_LIMIT) -> NotificationList:
     items = db.scalars(
         select(Notification)
@@ -185,6 +255,7 @@ def list_notifications(db: Session, user: User, *, limit: int = LIST_LIMIT) -> N
             for item in items
         ],
         unread_count=unread_count(db, user),
+        today_appointments=list_today_appointments(db, user),
     )
 
 

@@ -3,14 +3,15 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { BackLink, PageHeader, Toast } from "@/components/ui";
+import { BackLink, LoadingState, PageHeader, Toast } from "@/components/ui";
 import {
   ApiRequestError,
   getDuplicateQuestionnaireId,
   questionnairesApi,
 } from "@/lib/api-client";
-import { isRemoteAgent } from "@/lib/organization-features";
+import { isCallOperator, isRemoteAgent } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { CallDeskForm } from "@/modules/questionnaires/CallDeskForm";
 import { QuestionnaireForm } from "@/modules/questionnaires/QuestionnaireForm";
 import {
   emptyQuestionnaireForm,
@@ -22,7 +23,7 @@ import {
   questionnaireFormSnapshot,
 } from "@/modules/questionnaires/UnsavedChangesGuard";
 
-export default function NewQuestionnairePage() {
+function OfficeNewQuestionnaire() {
   const router = useRouter();
   const { user } = useAuth();
   const agentMode = isRemoteAgent(user);
@@ -136,4 +137,11 @@ export default function NewQuestionnairePage() {
       />
     </div>
   );
+}
+
+export default function NewQuestionnairePage() {
+  const { user, loading } = useAuth();
+  if (loading || !user) return <LoadingState text="Загрузка..." />;
+  if (isCallOperator(user)) return <CallDeskForm />;
+  return <OfficeNewQuestionnaire />;
 }

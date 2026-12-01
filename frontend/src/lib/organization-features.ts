@@ -18,6 +18,11 @@ export function isCollector(user: User | null | undefined): boolean {
   return user?.role === "collector";
 }
 
+/** Колл-центр: запись на приём и закрепление лида за менеджером. */
+export function isCallOperator(user: User | null | undefined): boolean {
+  return user?.role === "operator";
+}
+
 export function canWorkOverdues(user: User | null | undefined): boolean {
   const role = user?.role;
   return role === "owner" || role === "manager" || role === "head_manager" || role === "collector";
@@ -51,6 +56,11 @@ export function canSuperviseLeads(user: User | null | undefined): boolean {
   return user?.role === "owner" || isLeadSupervisor(user);
 }
 
+/** Закрепление лида за менеджером: руководитель, начальник отдела и колл-центр. */
+export function canAssignLeads(user: User | null | undefined): boolean {
+  return canSuperviseLeads(user) || isCallOperator(user);
+}
+
 /** Руководитель, начальник отдела и кураторы видят всех удалённых менеджеров. */
 export function seesAllAgents(user: User | null | undefined): boolean {
   return canSuperviseLeads(user) || Boolean(user?.is_agent_curator);
@@ -65,7 +75,7 @@ export function canManageClients(user: User | null | undefined): boolean {
 }
 
 export function canOpenClientCards(user: User | null | undefined): boolean {
-  return !isCivilExecutor(user) && !isRemoteAgent(user);
+  return !isCivilExecutor(user) && !isRemoteAgent(user) && !isCallOperator(user);
 }
 
 /** Внесение платежей по графику — только менеджеры офиса. */
@@ -90,7 +100,8 @@ export function canUseQuestionnaires(user: User | null | undefined): boolean {
     role === "manager" ||
     role === "head_manager" ||
     role === "call_center" ||
-    role === "agent"
+    role === "agent" ||
+    role === "operator"
   );
 }
 
@@ -127,6 +138,7 @@ export function legalHomePath(user: User | null | undefined): string {
   if (isCivilExecutor(user)) return "/civil-cases";
   if (isRemoteAgent(user)) return "/agent";
   if (isCollector(user)) return "/";
+  if (isCallOperator(user)) return "/questionnaires";
   if (isLeadSupervisor(user)) return "/questionnaires/stats";
   return isCollectionStaff(user) ? "/questionnaires" : "/";
 }

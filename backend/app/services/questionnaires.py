@@ -10,7 +10,12 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.time import local_day_bounds, local_today, to_local_date
-from app.models.client import Client
+from app.models.client import (
+    CALL_CENTER_BROUGHT_FEE,
+    CIVIL_CALL_CENTER_SHARE,
+    Client,
+)
+from app.models.civil_case import CivilCase
 from app.models.client_questionnaire import (
     ClientQuestionnaire,
     QuestionnaireCall,
@@ -18,6 +23,7 @@ from app.models.client_questionnaire import (
 )
 from app.models.enums import (
     AuditAction,
+    ClientStatus,
     EngagementStage,
     LeadCallOutcome,
     LeadStatus,
@@ -26,13 +32,18 @@ from app.models.enums import (
 )
 from app.models.user import User
 from app.schemas.questionnaire import (
+    DeskLeadCreate,
+    DeskLeadUpdate,
     LeadCountsByDayResponse,
     LeadDayCountManager,
     LeadDayCountRow,
     LeadStatsResponse,
     LeadStatsRow,
+    CallCenterPayoutItem,
+    CallCenterPayouts,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
+    VisitRebookRequest,
     QuestionnaireBase,
     QuestionnaireCallCreate,
     QuestionnaireCallResponse,
@@ -42,6 +53,7 @@ from app.schemas.questionnaire import (
     QuestionnaireCreateClientRequest,
     QuestionnaireManagerOption,
     QuestionnaireResponse,
+    QuestionnaireStageMove,
     QuestionnaireUnqualifyRequest,
     QuestionnaireUpdate,
 )
@@ -60,12 +72,13 @@ from app.services.document_collection import create_document_collection
 from app.services.funnel import try_ensure_first_payment_task_for_manager_client
 from app.services.notifications import (
     lead_title,
+    notify,
     notify_agent_about_lead,
     notify_office_about_agent_lead,
     preview,
 )
 from app.services.questionnaire_defaults import empty_assets, empty_debts, empty_documents
-from app.services.validation import validate_full_name, validate_phone_required
+from app.services.validation import FULL_NAME_RE, validate_full_name, validate_phone_required
 
 
 def _no_registered_marriage_history(divorce_info: str | None) -> bool:
@@ -103,6 +116,8 @@ def _family_logic_fields(payload: QuestionnaireBase) -> dict[str, object]:
 
 LEAD_SUPERVISOR_ROLES = {UserRole.OWNER, UserRole.HEAD_MANAGER}
 LEAD_OWNER_ROLES = {UserRole.MANAGER, UserRole.HEAD_MANAGER}
+# Руководитель, начальник отдела и колл-центр закрепляют лида за менеджером.
+LEAD_ASSIGN_ROLES = LEAD_SUPERVISOR_ROLES | {UserRole.OPERATOR}
 LEAD_STATS_ROLES = [UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER, UserRole.AGENT]
 
 
@@ -123,7 +138,7 @@ AGENT_DUPLICATE_MESSAGE = (
 def manager_can_access_questionnaire(item: ClientQuestionnaire, user: User) -> bool:
     """Менеджер видит свои лиды, анкеты закреплённых за ним клиентов и лиды своих
     удалённых менеджеров (куратор удалённых менеджеров — лиды всех агентов). Агент — только тех, кого привёл сам. Руководитель,
-    начальник отдела и сотрудник сбора документов видят все анкеты организации."""
+    начальник отдела, колл-центр и сотрудник сбора документов видят все анкеты организации."""
     if user.role == UserRole.AGENT:
         return item.source_agent_id == user.id
     if user.role != UserRole.MANAGER:
@@ -181,12 +196,49 @@ def _questionnaire_load_options():
     )
 
 
+MAX_NO_ANSWER = 4
+SECOND_NO_SHOW_REASON = "Вторая неявка"
+NO_ANSWER_LIMIT_REASON = "Не дозвонились за 4 попытки"
+_OPEN_VISIT_STATUSES = (
+    LeadStatus.NEW,
+    LeadStatus.IN_PROGRESS,
+    LeadStatus.NO_ANSWER,
+)
+
+
+def close_second_no_shows(db: Session, organization_id: UUID) -> None:
+    """Вторая сорванная дата закрывает лид сама, когда очередь открывают утром."""
+    today = local_today()
+    rows = list(
+        db.scalars(
+            select(ClientQuestionnaire).where(
+                ClientQuestionnaire.organization_id == organization_id,
+                ClientQuestionnaire.lead_status.in_(_OPEN_VISIT_STATUSES),
+                ClientQuestionnaire.appointment_at.is_not(None),
+                ClientQuestionnaire.appointment_at < today,
+                ClientQuestionnaire.showed_at.is_(None),
+                ClientQuestionnaire.no_show_count >= 1,
+            )
+        )
+    )
+    if not rows:
+        return
+    now = datetime.now(timezone.utc)
+    for item in rows:
+        item.lead_status = LeadStatus.UNQUALIFIED
+        item.unqualified_reason = SECOND_NO_SHOW_REASON
+        item.unqualified_at = now
+        item.next_call_at = None
+    db.commit()
+
+
 def get_organization_questionnaire(
     db: Session,
     *,
     questionnaire_id: UUID,
     user: User,
 ) -> ClientQuestionnaire:
+    close_second_no_shows(db, user.organization_id)
     item = db.scalar(
         select(ClientQuestionnaire)
         .options(*_questionnaire_load_options())
@@ -218,6 +270,7 @@ def list_questionnaires(
     page: int | None = None,
     page_size: int | None = None,
 ) -> list[ClientQuestionnaire]:
+    close_second_no_shows(db, user.organization_id)
     stmt = (
         select(ClientQuestionnaire)
         .options(*_questionnaire_load_options())
@@ -448,6 +501,427 @@ def create_questionnaire(
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
+def _desk_name(value: str) -> str:
+    name = " ".join(value.strip().split())
+    if not name:
+        return ""
+    if any(ch.isdigit() for ch in name) or not FULL_NAME_RE.match(name):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Имя — только буквы",
+        )
+    return name
+
+
+def _desk_phone(value: str) -> str:
+    try:
+        phone = validate_phone_required(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return phone
+
+
+def _desk_manager(db: Session, user: User, manager_id: UUID | None) -> User | None:
+    if manager_id is None:
+        return None
+    manager = db.scalar(
+        select(User).where(
+            User.id == manager_id,
+            User.organization_id == user.organization_id,
+            User.is_active.is_(True),
+        )
+    )
+    if manager is None or manager.role not in LEAD_OWNER_ROLES | {UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Клиента можно закрепить только за менеджером",
+        )
+    return manager
+
+
+def _ensure_operator(user: User) -> None:
+    if user.role not in {UserRole.OPERATOR, UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Короткую карточку ведёт колл-центр, контроль процесса — у руководителя",
+        )
+
+
+def _remember_operator(item: ClientQuestionnaire, user: User) -> None:
+    """Признак 3 000 ₽ остаётся у колл-центра, даже если явку поправил руководитель."""
+    if user.role == UserRole.OPERATOR:
+        item.followup_by_id = user.id
+        return
+    if item.followup_by_id is not None:
+        return
+    creator = item.created_by
+    if creator is not None and creator.role == UserRole.OPERATOR:
+        item.followup_by_id = creator.id
+
+
+def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> ClientQuestionnaire:
+    """Один исход звонка — одна карточка: без анкеты, сразу в нужную колонку воронки."""
+    _ensure_operator(user)
+    phone = _desk_phone(payload.phone)
+    name = _desk_name(payload.full_name)
+    existing = find_existing_questionnaire_by_phone(
+        db,
+        organization_id=user.organization_id,
+        phone=phone,
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_questionnaire_payload(existing, user),
+        )
+
+    manager = _desk_manager(db, user, payload.manager_id)
+    now = datetime.now(timezone.utc)
+    appointment_at = None
+    appointment_note = None
+    next_call_at = None
+    status_value = LeadStatus.NEW
+    outcome = LeadCallOutcome.ANSWERED
+    unqualified_reason = None
+    call_comment = payload.situation
+
+    if payload.disposition == "booked":
+        appointment_at = payload.appointment_at
+        appointment_note = payload.appointment_note
+        status_value = LeadStatus.IN_PROGRESS
+        call_comment = "Записан на приём"
+    elif payload.disposition == "callback":
+        next_call_at = payload.next_call_at
+        status_value = LeadStatus.IN_PROGRESS
+        call_comment = "Перезвонить"
+    elif payload.disposition == "no_answer":
+        next_call_at = payload.next_call_at or (local_today() + timedelta(days=1))
+        status_value = LeadStatus.NO_ANSWER
+        outcome = LeadCallOutcome.NO_ANSWER
+        call_comment = "Не дозвонились"
+    else:
+        status_value = LeadStatus.UNQUALIFIED
+        unqualified_reason = payload.reason
+        call_comment = payload.reason or "Не подходит"
+
+    item = ClientQuestionnaire(
+        organization_id=user.organization_id,
+        created_by_id=user.id,
+        assigned_manager_id=manager.id if manager is not None else None,
+        lead_status=status_value,
+        full_name=name,
+        phone=phone,
+        notes=payload.situation,
+        filled_date=local_today(),
+        appointment_at=appointment_at,
+        appointment_note=appointment_note,
+        next_call_at=next_call_at,
+        call_attempts=1,
+        last_call_at=now,
+        unqualified_reason=unqualified_reason,
+        unqualified_at=now if unqualified_reason else None,
+        unqualified_by_id=user.id if unqualified_reason else None,
+        debts=empty_debts(),
+        assets=empty_assets(),
+        documents=empty_documents(),
+    )
+    db.add(item)
+    db.flush()
+    db.add(
+        QuestionnaireCall(
+            organization_id=item.organization_id,
+            questionnaire_id=item.id,
+            created_by_id=user.id,
+            outcome=outcome,
+            comment=call_comment,
+        )
+    )
+    log_audit(
+        db,
+        user=user,
+        entity_type="client_questionnaire",
+        entity_id=item.id,
+        action=AuditAction.CREATE,
+        field_name="phone",
+        new_value=item.phone,
+    )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def update_desk_lead(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: DeskLeadUpdate,
+) -> ClientQuestionnaire:
+    """Правит только телефон, имя и ситуацию. Поля анкеты не трогает."""
+    _ensure_operator(user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_lead_open(item)
+    phone = _desk_phone(payload.phone)
+    existing = find_existing_questionnaire_by_phone(
+        db,
+        organization_id=user.organization_id,
+        phone=phone,
+        exclude_id=item.id,
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_questionnaire_payload(existing, user),
+        )
+    item.phone = phone
+    item.full_name = _desk_name(payload.full_name)
+    item.notes = payload.situation
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def _ensure_followup_actor(user: User) -> None:
+    if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="На дожим передаёт менеджер или руководитель",
+        )
+
+
+def request_call_center_followup(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+) -> ClientQuestionnaire:
+    """Менеджер отдаёт лид на дожим. Колл-центр видит его в своей очереди."""
+    _ensure_followup_actor(user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    if item.lead_status == LeadStatus.UNQUALIFIED:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Лид закрыт")
+    if item.showed_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Клиент уже пришёл")
+    if item.followup_requested_at is not None:
+        return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+    item.followup_requested_at = datetime.now(timezone.utc)
+    if item.lead_status == LeadStatus.NEW:
+        item.lead_status = LeadStatus.IN_PROGRESS
+    operators = db.scalars(
+        select(User.id).where(
+            User.organization_id == user.organization_id,
+            User.role == UserRole.OPERATOR,
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+    ).all()
+    notify(
+        db,
+        recipient_ids=operators,
+        organization_id=item.organization_id,
+        kind="lead_followup",
+        title=f"{(item.full_name or '').strip() or item.phone} на дожим",
+        body="Менеджер передал лид. Нужно дожать до визита.",
+        link=f"/questionnaires/{item.id}",
+        questionnaire_id=item.id,
+        actor=user,
+        collapse=True,
+    )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def cancel_call_center_followup(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+) -> ClientQuestionnaire:
+    """Снимает пометку дожима — лид уходит из очереди колл-центра."""
+    _ensure_followup_actor(user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    if item.followup_requested_at is None:
+        return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+    item.followup_requested_at = None
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def confirm_visit(db: Session, user: User, questionnaire_id: UUID) -> ClientQuestionnaire:
+    """Колл-центр дозвонилась: человек идёт. Менеджер узнаёт только сейчас."""
+    _ensure_operator(user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_lead_open(item)
+    if item.lead_status == LeadStatus.UNQUALIFIED:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Лид закрыт")
+    if item.appointment_at is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Сначала запишите на приём")
+    if item.showed_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Клиент уже пришёл")
+    if item.appointment_at < local_today():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Дата уже прошла — перезапишите после неявки",
+        )
+    item.appointment_confirmed_at = datetime.now(timezone.utc)
+    _remember_operator(item, user)
+    if item.appointment_at is not None and item.assigned_manager_id is not None:
+        note = f" · {item.appointment_note}" if item.appointment_note else ""
+        notify(
+            db,
+            recipient_ids=(item.assigned_manager_id,),
+            organization_id=item.organization_id,
+            kind="lead_appointment",
+            title=f"{lead_title(item)} подтвердил визит",
+            body=f"{item.appointment_at:%d.%m.%Y}{note}",
+            link=f"/questionnaires/{item.id}",
+            questionnaire_id=item.id,
+            actor=user,
+        )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuestionnaire:
+    """Менеджер в офисе отмечает явку. Признак колл-центра ставится только здесь."""
+    if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Явку отмечает менеджер офиса",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_lead_open(item)
+    if item.lead_status == LeadStatus.UNQUALIFIED:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Лид закрыт")
+    if item.appointment_at is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="На приём не записан")
+    if item.showed_at is not None:
+        return item
+    if user.role == UserRole.MANAGER and item.assigned_manager_id not in (None, user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Явку отмечает менеджер, к которому запись",
+        )
+    item.showed_at = datetime.now(timezone.utc)
+    if item.appointment_confirmed_at is not None or (item.no_show_count or 0) > 0:
+        item.brought_by_id = item.followup_by_id
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def rebook_visit(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: VisitRebookRequest,
+) -> ClientQuestionnaire:
+    """Одна новая дата после неявки. Вторая неявка лид закрывает."""
+    _ensure_operator(user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_lead_open(item)
+    if item.showed_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Клиент уже пришёл")
+    if item.appointment_at is None or item.appointment_at >= local_today():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Перезапись только после неявки",
+        )
+    if (item.no_show_count or 0) >= 1:
+        item.lead_status = LeadStatus.UNQUALIFIED
+        item.unqualified_reason = SECOND_NO_SHOW_REASON
+        item.unqualified_at = datetime.now(timezone.utc)
+        item.unqualified_by_id = user.id
+        item.next_call_at = None
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Вторая неявка — лид закрыт")
+    if payload.appointment_at < local_today():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Новая дата не может быть в прошлом",
+        )
+    manager = _desk_manager(db, user, payload.manager_id)
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Выберите менеджера на приём",
+        )
+    item.no_show_count = (item.no_show_count or 0) + 1
+    item.appointment_at = payload.appointment_at
+    item.appointment_note = payload.appointment_note
+    item.appointment_confirmed_at = None
+    _remember_operator(item, user)
+    item.assigned_manager_id = manager.id
+    item.lead_status = LeadStatus.IN_PROGRESS
+    item.next_call_at = None
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
+    """3 000 ₽ и 5% с её явок. Руководитель видит начисления всего колл-центра."""
+    _ensure_operator(user)
+    own_only = user.role == UserRole.OPERATOR
+    client_filters = [
+        Client.organization_id == user.organization_id,
+        Client.brought_by_id.is_not(None),
+        Client.is_deleted.is_(False),
+        Client.status != ClientStatus.CANCELLED,
+        Client.engagement_stage.in_(
+            (EngagementStage.DOCUMENT_COLLECTION, EngagementStage.BANKRUPTCY)
+        ),
+    ]
+    case_filters = [
+        CivilCase.organization_id == user.organization_id,
+        CivilCase.brought_by_id.is_not(None),
+    ]
+    if own_only:
+        client_filters.append(Client.brought_by_id == user.id)
+        case_filters.append(CivilCase.brought_by_id == user.id)
+    clients = list(
+        db.scalars(
+            select(Client)
+            .where(*client_filters)
+            .order_by(Client.contract_date.desc(), Client.full_name.asc())
+        )
+    )
+    cases = list(
+        db.scalars(
+            select(CivilCase).where(*case_filters).order_by(CivilCase.appeal_date.desc(), CivilCase.full_name.asc())
+        )
+    )
+    operator_ids = {client.brought_by_id for client in clients} | {case.brought_by_id for case in cases}
+    operator_ids.discard(None)
+    operator_names = {
+        row.id: row.full_name
+        for row in db.scalars(select(User).where(User.id.in_(operator_ids))).all()
+    } if operator_ids else {}
+    items: list[CallCenterPayoutItem] = []
+    total = Decimal("0.00")
+    for client in clients:
+        ready = client.engagement_stage == EngagementStage.BANKRUPTCY
+        if ready:
+            total += CALL_CENTER_BROUGHT_FEE
+        items.append(
+            CallCenterPayoutItem(
+                kind="bankruptcy" if ready else "waiting",
+                title=client.full_name,
+                happened_on=client.contract_date,
+                amount=CALL_CENTER_BROUGHT_FEE,
+                ready=ready,
+                operator_name=operator_names.get(client.brought_by_id),
+            )
+        )
+    for case in cases:
+        fee = (case.price * CIVIL_CALL_CENTER_SHARE).quantize(Decimal("0.01"))
+        total += fee
+        items.append(
+            CallCenterPayoutItem(
+                kind="civil",
+                title=case.full_name,
+                happened_on=case.appeal_date,
+                amount=fee,
+                ready=True,
+                operator_name=operator_names.get(case.brought_by_id),
+            )
+        )
+    return CallCenterPayouts(total_amount=total, items=items)
+
+
 def update_questionnaire(
     db: Session,
     user: User,
@@ -525,7 +999,7 @@ def update_questionnaire(
             collapse=True,
         )
     elif item.appointment_at is not None and item.appointment_at != old_appointment:
-        _notify_agent_appointment(db, item, user)
+        _notify_office_appointment(db, item, user)
     db.commit()
     db.refresh(item)
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
@@ -540,6 +1014,33 @@ def _notify_agent_appointment(db: Session, item: ClientQuestionnaire, user: User
         title=f"{lead_title(item)} записан в офис",
         body=f"Приём {item.appointment_at:%d.%m.%Y}",
     )
+
+
+def _notify_assigned_manager_about_appointment(
+    db: Session,
+    item: ClientQuestionnaire,
+    user: User,
+) -> None:
+    if item.appointment_at is None or item.assigned_manager_id is None:
+        return
+    note = f" · {item.appointment_note}" if item.appointment_note else ""
+    notify(
+        db,
+        recipient_ids=(item.assigned_manager_id,),
+        organization_id=item.organization_id,
+        kind="lead_appointment",
+        title=f"{lead_title(item)} записан на приём",
+        body=f"{item.appointment_at:%d.%m.%Y}{note}",
+        link=f"/questionnaires/{item.id}",
+        questionnaire_id=item.id,
+        actor=user,
+    )
+
+
+def _notify_office_appointment(db: Session, item: ClientQuestionnaire, user: User) -> None:
+    """Офис записал лида: агент-источник и закреплённый менеджер."""
+    _notify_agent_appointment(db, item, user)
+    _notify_assigned_manager_about_appointment(db, item, user)
 
 
 def delete_questionnaire(db: Session, user: User, questionnaire_id: UUID) -> None:
@@ -606,6 +1107,7 @@ def create_client_from_questionnaire(
         organization_id=user.organization_id,
         assigned_manager_id=assigned_manager_id,
         source_agent_id=item.source_agent_id,
+        brought_by_id=item.brought_by_id,
         full_name=full_name,
         phone=phone,
         contract_date=payload.contract_date or item.filled_date or date.today(),
@@ -672,12 +1174,23 @@ def log_questionnaire_call(
     item.call_attempts = (item.call_attempts or 0) + 1
     item.last_call_at = now
 
-    if payload.outcome == LeadCallOutcome.NO_ANSWER:
+    if (
+        payload.outcome == LeadCallOutcome.NO_ANSWER
+        and item.appointment_at is None
+        and item.lead_status != LeadStatus.CONVERTED
+        and item.call_attempts >= MAX_NO_ANSWER
+    ):
+        item.lead_status = LeadStatus.UNQUALIFIED
+        item.unqualified_reason = NO_ANSWER_LIMIT_REASON
+        item.unqualified_at = now
+        item.unqualified_by_id = user.id
+        item.next_call_at = None
+    elif payload.outcome == LeadCallOutcome.NO_ANSWER and item.lead_status != LeadStatus.UNQUALIFIED:
         # Недозвон — перезвон на следующий день (не в тот же, когда звонили).
         item.next_call_at = payload.next_call_at or (local_today() + timedelta(days=1))
         if item.lead_status in {LeadStatus.NEW, LeadStatus.IN_PROGRESS}:
             item.lead_status = LeadStatus.NO_ANSWER
-    else:
+    elif item.lead_status != LeadStatus.UNQUALIFIED:
         item.next_call_at = payload.next_call_at
         if item.lead_status in {LeadStatus.NEW, LeadStatus.NO_ANSWER}:
             item.lead_status = LeadStatus.IN_PROGRESS
@@ -767,8 +1280,21 @@ def set_questionnaire_appointment(
             detail="Сначала верните лид в работу",
         )
     old_appointment = item.appointment_at
+    if (
+        user.role == UserRole.OPERATOR
+        and old_appointment is not None
+        and old_appointment < local_today()
+        and item.showed_at is None
+        and payload.appointment_at is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="После неявки дату меняет перезапись",
+        )
     item.appointment_at = payload.appointment_at
     item.appointment_note = payload.appointment_note
+    if item.appointment_at != old_appointment:
+        item.appointment_confirmed_at = None
     if item.appointment_at and item.lead_status == LeadStatus.NEW:
         item.lead_status = LeadStatus.IN_PROGRESS
     if item.appointment_at is not None and item.appointment_at != old_appointment:
@@ -782,8 +1308,8 @@ def set_questionnaire_appointment(
                 title="Удалённый менеджер записал клиента на приём",
                 body=f"{user.full_name} · {lead_title(item)} · {item.appointment_at:%d.%m.%Y}",
             )
-        else:
-            _notify_agent_appointment(db, item, user)
+        elif user.role != UserRole.OPERATOR:
+            _notify_office_appointment(db, item, user)
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
@@ -799,18 +1325,134 @@ def reopen_questionnaire(db: Session, user: User, questionnaire_id: UUID) -> Cli
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
+STAGE_KANBAN_ROLES = {
+    UserRole.OPERATOR,
+    UserRole.OWNER,
+    UserRole.MANAGER,
+    UserRole.HEAD_MANAGER,
+}
+STAGE_UNQUALIFY_REASON = "Перетащили с воронки"
+
+
+def _clear_visit_fields(item: ClientQuestionnaire) -> None:
+    item.appointment_at = None
+    item.appointment_note = None
+    item.appointment_confirmed_at = None
+
+
+def _stage_manager_id(db: Session, user: User, item: ClientQuestionnaire) -> UUID:
+    if item.assigned_manager_id is not None:
+        return item.assigned_manager_id
+    manager = db.scalar(
+        select(User)
+        .where(
+            User.organization_id == user.organization_id,
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+            User.role.in_([UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER]),
+        )
+        .order_by(User.full_name)
+    )
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Нет менеджера для записи на приём",
+        )
+    return manager.id
+
+
+def move_questionnaire_stage(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: QuestionnaireStageMove,
+) -> ClientQuestionnaire:
+    """Мгновенный перенос по колонкам канбана без модалок."""
+    if user.role not in STAGE_KANBAN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Воронку двигает колл-центр, менеджер или руководитель",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    if item.lead_status == LeadStatus.CONVERTED or item.client_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Клиент уже в офисе — стадию меняют в карточке",
+        )
+    if item.showed_at is not None and payload.stage == "lost":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Клиент уже пришёл",
+        )
+
+    if item.lead_status == LeadStatus.UNQUALIFIED:
+        item.unqualified_reason = None
+        item.unqualified_at = None
+        item.unqualified_by_id = None
+
+    tomorrow = local_today() + timedelta(days=1)
+    stage = payload.stage
+
+    if stage == "new":
+        item.lead_status = LeadStatus.NEW
+        item.next_call_at = None
+        _clear_visit_fields(item)
+    elif stage == "callback":
+        item.lead_status = LeadStatus.NO_ANSWER
+        item.next_call_at = tomorrow
+        _clear_visit_fields(item)
+    elif stage == "talk":
+        item.lead_status = LeadStatus.IN_PROGRESS
+        item.next_call_at = None
+        _clear_visit_fields(item)
+    elif stage == "booked":
+        manager_id = _stage_manager_id(db, user, item)
+        item.assigned_manager_id = manager_id
+        item.appointment_at = tomorrow
+        item.appointment_note = None
+        item.appointment_confirmed_at = None
+        item.next_call_at = None
+        item.lead_status = LeadStatus.IN_PROGRESS
+        _remember_operator(item, user)
+    elif stage == "lost":
+        item.lead_status = LeadStatus.UNQUALIFIED
+        item.unqualified_reason = STAGE_UNQUALIFY_REASON
+        item.unqualified_at = datetime.now(timezone.utc)
+        item.unqualified_by_id = user.id
+        item.next_call_at = None
+        _clear_visit_fields(item)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="В офис мышкой нельзя — клиента создают из карточки",
+        )
+
+    log_audit(
+        db,
+        user=user,
+        entity_type="client_questionnaire",
+        entity_id=item.id,
+        action=AuditAction.UPDATE,
+        field_name="kanban_stage",
+        new_value=stage,
+    )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
 def assign_questionnaire(
     db: Session,
     user: User,
     questionnaire_id: UUID,
     payload: QuestionnaireAssignRequest,
 ) -> ClientQuestionnaire:
-    if user.role not in LEAD_SUPERVISOR_ROLES:
+    if user.role not in LEAD_ASSIGN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Переназначать лиды может руководитель или начальник отдела",
+            detail="Переназначать лиды может руководитель, начальник отдела или колл-центр",
         )
     item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    previous_manager_id = item.assigned_manager_id
     if payload.manager_id is None:
         item.assigned_manager_id = None
     else:
@@ -827,6 +1469,22 @@ def assign_questionnaire(
                 detail="Лид можно закрепить только за менеджером",
             )
         item.assigned_manager_id = manager.id
+    if (
+        item.assigned_manager_id is not None
+        and item.assigned_manager_id != previous_manager_id
+    ):
+        when = f" · приём {item.appointment_at:%d.%m.%Y}" if item.appointment_at else ""
+        notify(
+            db,
+            recipient_ids=(item.assigned_manager_id,),
+            organization_id=item.organization_id,
+            kind="lead_assigned",
+            title="Вам закреплён клиент",
+            body=f"{lead_title(item)}{when}",
+            link=f"/questionnaires/{item.id}",
+            questionnaire_id=item.id,
+            actor=user,
+        )
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
@@ -1066,6 +1724,12 @@ def to_questionnaire_response(item: ClientQuestionnaire) -> QuestionnaireRespons
         call_attempts=item.call_attempts or 0,
         appointment_at=item.appointment_at,
         appointment_note=item.appointment_note,
+        appointment_confirmed_at=item.appointment_confirmed_at,
+        showed_at=item.showed_at,
+        no_show_count=item.no_show_count or 0,
+        followup_by_id=item.followup_by_id,
+        brought_by_id=item.brought_by_id,
+        followup_requested_at=item.followup_requested_at,
         assigned_manager_id=item.assigned_manager_id,
         assigned_manager_name=(
             item.assigned_manager.full_name if item.assigned_manager is not None else None

@@ -6,7 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { notificationsApi } from "@/lib/api-client";
 import { cn } from "@/lib/cn";
 import { formatDateTime } from "@/lib/format";
-import type { AppNotification } from "@/lib/types";
+import { formatPhoneDisplay } from "@/lib/phone";
+import type { AppNotification, TodayAppointment } from "@/lib/types";
 
 const POLL_MS = 60_000;
 
@@ -14,13 +15,17 @@ export function NotificationBell() {
   const router = useRouter();
   const pathname = usePathname();
   const [count, setCount] = useState(0);
+  const [todayCount, setTodayCount] = useState(0);
+  const [today, setToday] = useState<TodayAppointment[]>([]);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[] | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const refreshCount = useCallback(async () => {
     try {
-      setCount((await notificationsApi.unreadCount()).count);
+      const data = await notificationsApi.unreadCount();
+      setCount(data.count);
+      setTodayCount(data.today_count ?? 0);
     } catch {
       /* колокольчик не должен ломать страницу */
     }
@@ -69,7 +74,9 @@ export function NotificationBell() {
     try {
       const data = await notificationsApi.list();
       setItems(data.items);
+      setToday(data.today_appointments ?? []);
       setCount(data.unread_count);
+      setTodayCount(data.today_appointments?.length ?? 0);
     } catch {
       setItems([]);
     }
@@ -93,7 +100,9 @@ export function NotificationBell() {
 
   async function readAll() {
     try {
-      setCount((await notificationsApi.markRead()).count);
+      const data = await notificationsApi.markRead();
+      setCount(data.count);
+      setTodayCount(data.today_count ?? todayCount);
       const now = new Date().toISOString();
       setItems((prev) => prev?.map((row) => ({ ...row, read_at: row.read_at ?? now })) ?? null);
     } catch {
@@ -101,11 +110,24 @@ export function NotificationBell() {
     }
   }
 
+  const badge = count + todayCount;
+  const badgeLabel = [
+    count ? `${count} новых` : "",
+    todayCount ? `${todayCount} на приём сегодня` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  function openAppointment(item: TodayAppointment) {
+    setOpen(false);
+    router.push(item.link);
+  }
+
   return (
     <div ref={rootRef} className="relative" data-tour="notifications">
       <button
         type="button"
-        aria-label={count ? `Уведомления: ${count} новых` : "Уведомления"}
+        aria-label={badgeLabel ? `Уведомления: ${badgeLabel}` : "Уведомления"}
         aria-expanded={open}
         onClick={() => void toggle()}
         className="interactive relative flex h-9 w-9 items-center justify-center rounded-lg text-chrome-muted hover:bg-chrome-elevated hover:text-chrome-text"
@@ -114,9 +136,9 @@ export function NotificationBell() {
           <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        {count > 0 ? (
+        {badge > 0 ? (
           <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-none text-white">
-            {count > 99 ? "99+" : count}
+            {badge > 99 ? "99+" : badge}
           </span>
         ) : null}
       </button>
@@ -161,39 +183,71 @@ export function NotificationBell() {
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {items === null ? (
                 <p className="px-3 py-6 text-center text-xs text-muted">Загрузка...</p>
-              ) : items.length === 0 ? (
-                <p className="px-3 py-6 text-center text-xs text-muted">Пока ничего нового</p>
               ) : (
-                items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => void openItem(item)}
-                    className={cn(
-                      "block w-full border-b border-border px-3 py-2.5 text-left last:border-b-0 hover:bg-surface-muted",
-                      !item.read_at && "bg-brand-50",
-                    )}
-                  >
-                    <div className="flex items-start gap-2">
-                      <span
-                        aria-hidden
-                        className={cn(
-                          "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full",
-                          item.read_at ? "bg-transparent" : "bg-brand-600",
-                        )}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="break-words text-[13px] font-medium leading-snug text-foreground">
-                          {item.title}
-                        </p>
-                        {item.body ? (
-                          <p className="mt-0.5 break-words text-xs leading-snug text-muted">{item.body}</p>
-                        ) : null}
-                        <p className="mt-1 text-[11px] text-muted">{formatDateTime(item.created_at)}</p>
-                      </div>
+                <>
+                  {today.length > 0 ? (
+                    <div className="border-b border-border bg-brand-50/70">
+                      <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-brand-700">
+                        Сегодня на приём · {today.length}
+                      </p>
+                      {today.map((item) => (
+                        <button
+                          key={item.questionnaire_id}
+                          type="button"
+                          onClick={() => openAppointment(item)}
+                          className="block w-full border-t border-brand-100 px-3 py-2.5 text-left hover:bg-brand-50"
+                        >
+                          <p className="break-words text-[13px] font-medium leading-snug text-foreground">
+                            {item.full_name}
+                            {item.needs_confirm ? " · подтвердить" : ""}
+                          </p>
+                          <p className="mt-0.5 break-words text-xs leading-snug text-muted">
+                            {formatPhoneDisplay(item.phone)}
+                            {item.assigned_manager_name ? ` · ${item.assigned_manager_name}` : " · менеджер не закреплён"}
+                          </p>
+                          {item.appointment_note ? (
+                            <p className="mt-0.5 break-words text-xs leading-snug text-muted">
+                              {item.appointment_note}
+                            </p>
+                          ) : null}
+                        </button>
+                      ))}
                     </div>
-                  </button>
-                ))
+                  ) : null}
+                  {items.length === 0 && today.length === 0 ? (
+                    <p className="px-3 py-6 text-center text-xs text-muted">Пока ничего нового</p>
+                  ) : null}
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => void openItem(item)}
+                      className={cn(
+                        "block w-full border-b border-border px-3 py-2.5 text-left last:border-b-0 hover:bg-surface-muted",
+                        !item.read_at && "bg-brand-50",
+                      )}
+                    >
+                      <div className="flex items-start gap-2">
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full",
+                            item.read_at ? "bg-transparent" : "bg-brand-600",
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words text-[13px] font-medium leading-snug text-foreground">
+                            {item.title}
+                          </p>
+                          {item.body ? (
+                            <p className="mt-0.5 break-words text-xs leading-snug text-muted">{item.body}</p>
+                          ) : null}
+                          <p className="mt-1 text-[11px] text-muted">{formatDateTime(item.created_at)}</p>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </>
               )}
             </div>
           </div>

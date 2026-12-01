@@ -15,6 +15,10 @@ MANAGER_FIRST_COMMISSION_SINCE = date(2026, 10, 1)
 # обе выплаты — после первого платежа по договору.
 AGENT_COMMISSION = Decimal("5000.00")
 MANAGER_COMMISSION_FOR_AGENT_CLIENT = Decimal("5000.00")
+# Клиент, которого в офис довела колл-центр: из тех же 10 000 ₽ менеджеру 7 000.
+MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT = Decimal("7000.00")
+CALL_CENTER_BROUGHT_FEE = Decimal("3000.00")
+CIVIL_CALL_CENTER_SHARE = Decimal("0.05")
 
 
 class Client(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -77,6 +81,12 @@ class Client(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
     )
     source_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # Колл-центр довела до явки. Пусто — менеджеру полные 10 000 ₽.
+    brought_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         index=True,

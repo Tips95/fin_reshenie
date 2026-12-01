@@ -46,7 +46,7 @@ def list_payments(
             Client.is_deleted.is_(False),
         )
 
-    return list(db.scalars(stmt.order_by(Payment.payment_date.desc())))
+    return list(db.scalars(stmt.order_by(Payment.created_at.desc(), Payment.payment_date.desc())))
 
 
 @router.post("", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)

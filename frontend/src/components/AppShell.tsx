@@ -14,6 +14,7 @@ import {
   canWorkOverdues,
   getOrganizationFeatures,
   isAgentPath,
+  isCallOperator,
   isCivilExecutor,
   isCollectionStaff,
   isCollector,
@@ -185,6 +186,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const visibleNav = navItems
     .filter((item) => {
       if (isCivilExecutor(user)) return item.href === "/civil-cases";
+      if (isCallOperator(user)) return item.href === "/questionnaires";
       if (isRemoteAgent(user)) return isAgentPath(item.href);
       if (item.hideFor?.includes(user?.role ?? "")) return false;
       if (item.href === "/questionnaires") return canUseQuestionnaires(user);
@@ -194,17 +196,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (item.feature && !features[item.feature]) return false;
       return true;
     })
-    .map((item) =>
-      isRemoteAgent(user) && item.href === "/questionnaires"
-        ? { ...item, label: "Мои клиенты", shortLabel: "Клиенты" }
-        : item,
-    );
+    .map((item) => {
+      if (isRemoteAgent(user) && item.href === "/questionnaires") {
+        return { ...item, label: "Мои клиенты", shortLabel: "Клиенты" };
+      }
+      if (isCallOperator(user) && item.href === "/questionnaires") {
+        return { ...item, label: "Воронка", shortLabel: "Воронка" };
+      }
+      return item;
+    });
 
   const mobilePrimary = (
     isCivilExecutor(user)
       ? ["/civil-cases"]
       : isRemoteAgent(user)
         ? ["/agent", "/questionnaires", "/agent/chat", "/agent/price"]
+        : isCallOperator(user)
+        ? ["/questionnaires"]
         : isCollector(user)
           ? ["/", "/overdues", "/clients/contracts"]
           : isCollectionStaff(user)

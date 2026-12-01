@@ -84,6 +84,29 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     # Клиент обещал подойти — напоминание менеджеру, отдельно от next_call_at.
     appointment_at: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     appointment_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Подтверждение явки накануне или утром. Без него менеджер о визите не узнаёт.
+    appointment_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    showed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 0 — ещё не срывал визит. 1 — уже была одна перезапись, вторая неявка закрывает лид.
+    no_show_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Кто подтвердил или перезаписал. В момент явки копируется в brought_by_id.
+    followup_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    brought_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # Менеджер передал лид на дожим. Колл-центр видит его отдельной очередью.
+    followup_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     service_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     phone: Mapped[str] = mapped_column(String(32), nullable=False, default="")

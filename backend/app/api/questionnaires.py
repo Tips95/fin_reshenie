@@ -5,13 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_lead_user, require_legal_staff
+from app.api.deps import require_lead_desk, require_lead_user, require_legal_staff
 from app.core.database import get_db
 from app.models.enums import LeadStatus
 from app.models.user import User
 from app.schemas.questionnaire import (
     LeadCountsByDayResponse,
     LeadStatsResponse,
+    CallCenterPayouts,
+    DeskLeadCreate,
+    DeskLeadUpdate,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
     QuestionnaireBrief,
@@ -21,13 +24,18 @@ from app.schemas.questionnaire import (
     QuestionnaireCreateClientRequest,
     QuestionnaireManagerOption,
     QuestionnaireResponse,
+    QuestionnaireStageMove,
     QuestionnaireUnqualifyRequest,
     QuestionnaireUpdate,
+    VisitRebookRequest,
 )
 from app.services.questionnaires import (
     add_questionnaire_comment,
     assign_questionnaire,
+    call_center_payouts,
+    confirm_visit,
     create_client_from_questionnaire,
+    create_desk_lead,
     create_questionnaire,
     daily_lead_stats,
     delete_questionnaire,
@@ -38,10 +46,16 @@ from app.services.questionnaires import (
     list_questionnaires,
     log_questionnaire_call,
     mark_questionnaire_unqualified,
+    mark_showed,
+    move_questionnaire_stage,
     pdf_content_disposition,
+    rebook_visit,
     reopen_questionnaire,
+    cancel_call_center_followup,
+    request_call_center_followup,
     set_questionnaire_appointment,
     to_questionnaire_response,
+    update_desk_lead,
     update_questionnaire,
 )
 from app.services.questionnaire_pdf import build_questionnaire_pdf
@@ -60,6 +74,14 @@ def _require_lead_user(
     current_user: User = Depends(require_lead_user),
 ) -> User:
     """Офис плюс удалённые менеджеры: агент видит и правит только своих лидов."""
+    ensure_bankruptcy_org(current_user)
+    return current_user
+
+
+def _require_lead_desk(
+    current_user: User = Depends(require_lead_desk),
+) -> User:
+    """Звонки, запись и закрепление: офис лидов и колл-центр."""
     ensure_bankruptcy_org(current_user)
     return current_user
 
@@ -129,10 +151,28 @@ def get_lead_counts_by_day(
 
 @router.get("/managers", response_model=list[QuestionnaireManagerOption])
 def get_lead_managers(
-    current_user: User = Depends(_require_legal_staff),
+    current_user: User = Depends(_require_lead_desk),
     db: Session = Depends(get_db),
 ) -> list[QuestionnaireManagerOption]:
     return list_lead_managers(db, current_user)
+
+
+@router.get("/payouts", response_model=CallCenterPayouts)
+def get_call_center_payouts(
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> CallCenterPayouts:
+    return call_center_payouts(db, current_user)
+
+
+@router.post("/desk", response_model=QuestionnaireResponse, status_code=status.HTTP_201_CREATED)
+def post_desk_lead(
+    payload: DeskLeadCreate,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = create_desk_lead(db, current_user, payload)
+    return to_questionnaire_response(item)
 
 
 @router.post("", response_model=QuestionnaireResponse, status_code=status.HTTP_201_CREATED)
@@ -159,6 +199,17 @@ def get_questionnaire(
     return to_questionnaire_response(item)
 
 
+@router.patch("/{questionnaire_id}/desk", response_model=QuestionnaireResponse)
+def patch_desk_lead(
+    questionnaire_id: UUID,
+    payload: DeskLeadUpdate,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = update_desk_lead(db, current_user, questionnaire_id, payload)
+    return to_questionnaire_response(item)
+
+
 @router.patch("/{questionnaire_id}", response_model=QuestionnaireResponse)
 def patch_questionnaire(
     questionnaire_id: UUID,
@@ -179,11 +230,73 @@ def remove_questionnaire(
     delete_questionnaire(db, current_user, questionnaire_id)
 
 
+@router.post("/{questionnaire_id}/followup", response_model=QuestionnaireResponse)
+def post_followup(
+    questionnaire_id: UUID,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = request_call_center_followup(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.delete("/{questionnaire_id}/followup", response_model=QuestionnaireResponse)
+def delete_followup(
+    questionnaire_id: UUID,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = cancel_call_center_followup(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/stage", response_model=QuestionnaireResponse)
+def post_stage(
+    questionnaire_id: UUID,
+    payload: QuestionnaireStageMove,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = move_questionnaire_stage(db, current_user, questionnaire_id, payload)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/confirm-visit", response_model=QuestionnaireResponse)
+def post_confirm_visit(
+    questionnaire_id: UUID,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = confirm_visit(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/showed", response_model=QuestionnaireResponse)
+def post_showed(
+    questionnaire_id: UUID,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = mark_showed(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/rebook", response_model=QuestionnaireResponse)
+def post_rebook(
+    questionnaire_id: UUID,
+    payload: VisitRebookRequest,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = rebook_visit(db, current_user, questionnaire_id, payload)
+    return to_questionnaire_response(item)
+
+
 @router.post("/{questionnaire_id}/calls", response_model=QuestionnaireResponse)
 def post_questionnaire_call(
     questionnaire_id: UUID,
     payload: QuestionnaireCallCreate,
-    current_user: User = Depends(_require_legal_staff),
+    current_user: User = Depends(_require_lead_desk),
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = log_questionnaire_call(db, current_user, questionnaire_id, payload)
@@ -194,7 +307,7 @@ def post_questionnaire_call(
 def post_questionnaire_unqualify(
     questionnaire_id: UUID,
     payload: QuestionnaireUnqualifyRequest,
-    current_user: User = Depends(_require_legal_staff),
+    current_user: User = Depends(_require_lead_desk),
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = mark_questionnaire_unqualified(db, current_user, questionnaire_id, payload)
@@ -204,7 +317,7 @@ def post_questionnaire_unqualify(
 @router.post("/{questionnaire_id}/reopen", response_model=QuestionnaireResponse)
 def post_questionnaire_reopen(
     questionnaire_id: UUID,
-    current_user: User = Depends(_require_legal_staff),
+    current_user: User = Depends(_require_lead_desk),
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = reopen_questionnaire(db, current_user, questionnaire_id)
@@ -215,7 +328,7 @@ def post_questionnaire_reopen(
 def post_questionnaire_assign(
     questionnaire_id: UUID,
     payload: QuestionnaireAssignRequest,
-    current_user: User = Depends(_require_legal_staff),
+    current_user: User = Depends(_require_lead_desk),
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = assign_questionnaire(db, current_user, questionnaire_id, payload)

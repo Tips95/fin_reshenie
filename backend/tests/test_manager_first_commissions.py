@@ -47,6 +47,7 @@ def make_client(
         is_deleted=False,
         engagement_stage=stage,
         status=status,
+        brought_by_id=None,
         manager_first_commission_collected=collected,
         manager_first_commission_collected_at=(
             datetime(2026, 10, 30, tzinfo=timezone.utc) if collected else None
@@ -84,10 +85,9 @@ class TestManagerFirstCommissionsOverview:
         db = MagicMock()
         month_clients = MagicMock()
         month_clients.unique.return_value = [client_a, client_b, client_c]
-        outstanding_extra = uuid.uuid4()
         db.scalars.side_effect = [
             month_clients,
-            [CLIENT_A_ID, CLIENT_C_ID, outstanding_extra],
+            [None, None, None],
         ]
         no_agent_rows = MagicMock()
         no_agent_rows.unique.return_value = []

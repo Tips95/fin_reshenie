@@ -9,6 +9,12 @@ from app.core.config import settings
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    try:
+        from app.services.dev_bootstrap import ensure_local_call_center
+
+        ensure_local_call_center()
+    except Exception as exc:
+        print(f"WARN: call-center schema sync on startup failed: {exc}")
     # Docker entrypoint already runs idempotent seed. Lifespan only re-syncs when
     # FORCE_ORGANIZATION_DEFAULTS_SYNC is explicitly enabled (avoids double boot load).
     if settings.FORCE_ORGANIZATION_DEFAULTS_SYNC:

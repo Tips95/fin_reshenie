@@ -9,7 +9,13 @@ from app.schemas.notification import (
     NotificationReadRequest,
     NotificationUnreadCount,
 )
-from app.services.notifications import LIST_LIMIT, list_notifications, mark_read, unread_count
+from app.services.notifications import (
+    LIST_LIMIT,
+    list_notifications,
+    mark_read,
+    today_appointment_count,
+    unread_count,
+)
 from app.services.overdues import OVERDUE_STAFF_ROLES, sync_promised_pay_notifications
 
 router = APIRouter()
@@ -36,7 +42,10 @@ def get_unread_count(
     db: Session = Depends(get_db),
 ) -> NotificationUnreadCount:
     _sync_promised_if_needed(db, current_user)
-    return NotificationUnreadCount(count=unread_count(db, current_user))
+    return NotificationUnreadCount(
+        count=unread_count(db, current_user),
+        today_count=today_appointment_count(db, current_user),
+    )
 
 
 @router.post("/read", response_model=NotificationUnreadCount)
@@ -45,4 +54,7 @@ def post_read(
     current_user: User = Depends(require_any_authenticated),
     db: Session = Depends(get_db),
 ) -> NotificationUnreadCount:
-    return NotificationUnreadCount(count=mark_read(db, current_user, payload.ids))
+    return NotificationUnreadCount(
+        count=mark_read(db, current_user, payload.ids),
+        today_count=today_appointment_count(db, current_user),
+    )

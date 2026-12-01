@@ -368,6 +368,7 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
               onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}
             >
               <option value="manager">Менеджер</option>
+              <option value="operator">Колл-центр</option>
               <option value="call_center">Сбор документов</option>
               <option value="collector">Коллектор</option>
               <option value="head_manager">Начальник отдела</option>
@@ -489,8 +490,9 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                                 }
                               >
                                 <option value="manager">Менеджер</option>
+                                <option value="operator">Колл-центр</option>
                                 <option value="call_center">Сбор документов</option>
-              <option value="collector">Коллектор</option>
+                                <option value="collector">Коллектор</option>
                                 <option value="head_manager">Начальник отдела</option>
                                 <option value="executor">Исполнитель</option>
                                 <option value="owner">Руководитель</option>

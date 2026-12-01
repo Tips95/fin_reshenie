@@ -5,7 +5,8 @@ export type UserRole =
   | "call_center"
   | "executor"
   | "agent"
-  | "collector";
+  | "collector"
+  | "operator";
 
 export type CollectionCallResult = "reached" | "promised" | "no_answer" | "refused" | "other";
 
@@ -135,6 +136,7 @@ export interface Client {
   manager_first_commission_collected_by?: string | null;
   manager_first_commission_collected_by_name?: string | null;
   source_agent_id?: string | null;
+  brought_by_id?: string | null;
   agent_commission_collected?: boolean;
   latest_manager_note?: string | null;
   manager_notes_count?: number;
@@ -515,6 +517,7 @@ export interface ManagerFirstCommissionClientItem {
   collected_at?: string | null;
   from_agent?: boolean;
   first_payment_date?: string | null;
+  call_center_fee?: string | null;
 }
 
 export interface ManagerFirstCommissionManagerRow {
@@ -774,6 +777,13 @@ export interface QuestionnaireBrief {
   call_attempts: number;
   appointment_at: string | null;
   appointment_note: string | null;
+  appointment_confirmed_at?: string | null;
+  showed_at?: string | null;
+  no_show_count?: number;
+  followup_by_id?: string | null;
+  brought_by_id?: string | null;
+  followup_requested_at?: string | null;
+  notes: string | null;
   assigned_manager_id: string | null;
   assigned_manager_name: string | null;
   source_agent_id?: string | null;
@@ -808,7 +818,6 @@ export interface Questionnaire extends QuestionnaireBrief {
   property_spouse: string | null;
   has_weapon: boolean | null;
   weapon_details: string | null;
-  notes: string | null;
   installment_mode?: InstallmentMode;
   installment_schedule?: QuestionnaireInstallmentMonth[];
   debts: QuestionnaireDebt[];
@@ -879,9 +888,34 @@ export interface AppNotification {
   read_at: string | null;
 }
 
+export interface TodayAppointment {
+  questionnaire_id: string;
+  full_name: string;
+  phone: string;
+  appointment_note: string | null;
+  assigned_manager_name: string | null;
+  link: string;
+  needs_confirm?: boolean;
+}
+
+export interface CallCenterPayoutItem {
+  kind: "bankruptcy" | "civil" | "waiting" | string;
+  title: string;
+  happened_on: string;
+  amount: string;
+  ready: boolean;
+  operator_name?: string | null;
+}
+
+export interface CallCenterPayouts {
+  total_amount: string;
+  items: CallCenterPayoutItem[];
+}
+
 export interface AppNotificationList {
   items: AppNotification[];
   unread_count: number;
+  today_appointments: TodayAppointment[];
 }
 
 export type AgentLeadStage =
@@ -1049,6 +1083,8 @@ export interface CivilCaseBrief {
   assigned_executor_name: string | null;
   concluding_manager_id: string | null;
   concluding_manager_name: string | null;
+  brought_by_id?: string | null;
+  call_center_fee?: string | null;
   created_by_id: string | null;
   created_by_name: string | null;
   documents_prepared_at: string | null;

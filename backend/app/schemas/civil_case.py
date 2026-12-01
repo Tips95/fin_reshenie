@@ -167,6 +167,8 @@ class CivilCaseBrief(BaseModel):
     assigned_executor_name: str | None = None
     concluding_manager_id: UUID | None = None
     concluding_manager_name: str | None = None
+    brought_by_id: UUID | None = None
+    call_center_fee: Decimal | None = None
     created_by_id: UUID | None
     created_by_name: str | None = None
     documents_prepared_at: date | None

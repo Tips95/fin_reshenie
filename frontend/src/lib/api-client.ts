@@ -32,6 +32,7 @@ import type {
   Organization,
   OverdueQueueResponse,
   User,
+  CallCenterPayouts,
   Questionnaire,
   QuestionnaireBrief,
   LeadCallOutcome,
@@ -419,9 +420,10 @@ export const agentsApi = {
 
 export const notificationsApi = {
   list: () => apiFetch<AppNotificationList>(`/notifications?_=${Date.now()}`),
-  unreadCount: () => apiFetch<{ count: number }>(`/notifications/unread-count?_=${Date.now()}`),
+  unreadCount: () =>
+    apiFetch<{ count: number; today_count: number }>(`/notifications/unread-count?_=${Date.now()}`),
   markRead: (ids?: string[]) =>
-    apiFetch<{ count: number }>("/notifications/read", {
+    apiFetch<{ count: number; today_count: number }>("/notifications/read", {
       method: "POST",
       body: JSON.stringify(ids ? { ids } : {}),
     }),
@@ -704,6 +706,48 @@ export const questionnairesApi = {
   },
   create: (data: Record<string, unknown>) =>
     apiFetch<Questionnaire>("/questionnaires", { method: "POST", body: JSON.stringify(data) }),
+  requestFollowup: (id: string) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/followup`, { method: "POST" }),
+  cancelFollowup: (id: string) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/followup`, { method: "DELETE" }),
+  moveStage: (id: string, stage: "new" | "callback" | "talk" | "booked" | "lost") =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/stage`, {
+      method: "POST",
+      body: JSON.stringify({ stage }),
+    }),
+  confirmVisit: (id: string) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/confirm-visit`, { method: "POST" }),
+  markShowed: (id: string) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/showed`, { method: "POST" }),
+  rebookVisit: (
+    id: string,
+    data: { appointment_at: string; appointment_note?: string | null; manager_id: string },
+  ) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/rebook`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  payouts: () => apiFetch<CallCenterPayouts>("/questionnaires/payouts"),
+  createDesk: (data: {
+    phone: string;
+    full_name?: string;
+    situation: string;
+    disposition: "booked" | "callback" | "no_answer" | "not_fit";
+    appointment_at?: string | null;
+    appointment_note?: string | null;
+    next_call_at?: string | null;
+    manager_id?: string | null;
+    reason?: string | null;
+  }) =>
+    apiFetch<Questionnaire>("/questionnaires/desk", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateDesk: (id: string, data: { phone: string; full_name?: string; situation: string }) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/desk`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
   update: (id: string, data: Record<string, unknown>) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}`, {
       method: "PATCH",

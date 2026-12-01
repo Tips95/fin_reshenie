@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { Button, EmptyState, Input, LoadingState, PageHeader, Select } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { formatDate, moscowIsoDateOffset, todayIsoDate } from "@/lib/format";
-import { canSuperviseLeads, canUseQuestionnaires } from "@/lib/organization-features";
+import { canSuperviseLeads, canUseQuestionnaires, isCallOperator } from "@/lib/organization-features";
 import type { LeadCountsByDay, LeadManagerOption, LeadStats, LeadStatsRow } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { cn } from "@/lib/cn";
@@ -37,7 +37,7 @@ export default function LeadStatsPage() {
   const [byDayLoading, setByDayLoading] = useState(true);
   const [byDayError, setByDayError] = useState<string | null>(null);
 
-  const allowed = canUseQuestionnaires(user) && user?.role !== "call_center";
+  const allowed = canUseQuestionnaires(user) && user?.role !== "call_center" && !isCallOperator(user);
   const supervises = canSuperviseLeads(user);
 
   const effectiveFrom = rangeMode === "day" ? singleDay : dateFrom;

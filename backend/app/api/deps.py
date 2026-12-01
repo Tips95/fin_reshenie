@@ -94,6 +94,14 @@ require_legal_staff = require_roles(
     UserRole.HEAD_MANAGER,
     UserRole.CALL_CENTER,
 )
+# Офис лидов плюс колл-центр: звонки, запись на приём и закрепление за менеджером.
+require_lead_desk = require_roles(
+    UserRole.OWNER,
+    UserRole.MANAGER,
+    UserRole.HEAD_MANAGER,
+    UserRole.CALL_CENTER,
+    UserRole.OPERATOR,
+)
 require_civil_staff = require_roles(UserRole.OWNER, UserRole.MANAGER, UserRole.EXECUTOR)
 require_lead_user = require_roles(
     UserRole.OWNER,
@@ -101,6 +109,7 @@ require_lead_user = require_roles(
     UserRole.HEAD_MANAGER,
     UserRole.CALL_CENTER,
     UserRole.AGENT,
+    UserRole.OPERATOR,
 )
 require_agent = require_roles(UserRole.AGENT)
 require_any_authenticated = get_current_active_user

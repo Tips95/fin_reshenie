@@ -4,12 +4,12 @@ from decimal import Decimal
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.time import local_today
-from app.models import Base, Client, ClientQuestionnaire, Organization, User
+from app.models import Base, Client, ClientQuestionnaire, Notification, Organization, User
 from app.models.enums import (
     EngagementStage,
     LeadCallOutcome,
@@ -18,27 +18,40 @@ from app.models.enums import (
     UserRole,
 )
 from app.schemas.questionnaire import (
+    DeskLeadCreate,
+    DeskLeadUpdate,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
     QuestionnaireCallCreate,
     QuestionnaireCreate,
     QuestionnaireCreateClientRequest,
     QuestionnaireUnqualifyRequest,
+    VisitRebookRequest,
+    QuestionnaireStageMove,
 )
 from app.services.questionnaire_defaults import empty_debts
 from app.services.questionnaire_pdf import build_questionnaire_pdf, display_or_absent
 from app.services.questionnaires import (
     assign_questionnaire,
+    confirm_visit,
     create_client_from_questionnaire,
+    create_desk_lead,
     create_questionnaire,
     daily_lead_stats,
     get_organization_questionnaire,
     list_questionnaires,
     log_questionnaire_call,
     mark_questionnaire_unqualified,
+    mark_showed,
+    rebook_visit,
+    request_call_center_followup,
+    cancel_call_center_followup,
+    move_questionnaire_stage,
+    STAGE_UNQUALIFY_REASON,
     reopen_questionnaire,
     set_questionnaire_appointment,
     to_questionnaire_response,
+    update_desk_lead,
 )
 
 
@@ -765,6 +778,475 @@ class TestLeadPipeline:
         assert {item.id for item in rows_by_author} == {today_item.id}
         empty = list_questionnaires(db, head, created_on=today - timedelta(days=40))
         assert empty == []
+
+    def test_operator_books_visit_and_assigns_manager(self, db):
+        from app.services.notifications import list_notifications, today_appointment_count
+
+        operator = _org_user(
+            db,
+            role=UserRole.OPERATOR,
+            email="desk@test.local",
+            full_name="Оператор Колл-центра",
+        )
+        author = _org_user(
+            db,
+            email="author@test.local",
+            full_name="Автор Лида",
+            organization=operator.organization,
+        )
+        manager = _org_user(
+            db,
+            email="desk-manager@test.local",
+            full_name="Менеджер Приёма",
+            organization=operator.organization,
+        )
+        item = create_questionnaire(
+            db,
+            author,
+            _minimal_payload(full_name="Сидорова Анна", phone="+7 928 777-77-77"),
+        )
+        assert item.id in {row.id for row in list_questionnaires(db, operator)}
+
+        with pytest.raises(HTTPException) as denied:
+            assign_questionnaire(
+                db, author, item.id, QuestionnaireAssignRequest(manager_id=manager.id)
+            )
+        assert denied.value.status_code == 403
+
+        item = assign_questionnaire(
+            db, operator, item.id, QuestionnaireAssignRequest(manager_id=manager.id)
+        )
+        assert item.assigned_manager_id == manager.id
+        assigned = list_notifications(db, manager)
+        assert [note.kind for note in assigned.items] == ["lead_assigned"]
+
+        item = set_questionnaire_appointment(
+            db,
+            operator,
+            item.id,
+            QuestionnaireAppointmentRequest(
+                appointment_at=local_today(),
+                appointment_note="После обеда",
+            ),
+        )
+        assert today_appointment_count(db, operator) == 1
+        assert today_appointment_count(db, manager) == 0
+        desk = list_notifications(db, operator)
+        assert len(desk.today_appointments) == 1
+        assert desk.today_appointments[0].full_name == "Сидорова Анна"
+        assert desk.today_appointments[0].assigned_manager_name == "Менеджер Приёма"
+        assert desk.today_appointments[0].appointment_note == "После обеда"
+
+        manager_notes = list_notifications(db, manager)
+        assert "lead_appointment" not in [note.kind for note in manager_notes.items]
+
+        item = confirm_visit(db, operator, item.id)
+        assert item.appointment_confirmed_at is not None
+        manager_notes = list_notifications(db, manager)
+        assert "lead_appointment" in [note.kind for note in manager_notes.items]
+        assert today_appointment_count(db, manager) == 1
+        assert list_notifications(db, operator).today_appointments[0].needs_confirm is False
+
+        set_questionnaire_appointment(
+            db,
+            operator,
+            item.id,
+            QuestionnaireAppointmentRequest(appointment_at=date(2099, 5, 1), appointment_note=None),
+        )
+        assert today_appointment_count(db, operator) == 0
+        assert list_notifications(db, operator).today_appointments == []
+
+    def test_desk_lead_books_without_bankruptcy_form(self, db):
+        operator = _org_user(
+            db,
+            role=UserRole.OPERATOR,
+            email="desk-form@test.local",
+            full_name="Оператор Формы",
+        )
+        manager = _org_user(
+            db,
+            email="desk-form-manager@test.local",
+            full_name="Менеджер Приёма",
+            organization=operator.organization,
+        )
+        office = _org_user(
+            db,
+            email="desk-form-office@test.local",
+            full_name="Офис Менеджер",
+            organization=operator.organization,
+        )
+        with pytest.raises(HTTPException) as denied:
+            create_desk_lead(
+                db,
+                office,
+                DeskLeadCreate(
+                    phone="+79286666666",
+                    situation="Долги по кредитам",
+                    disposition="no_answer",
+                ),
+            )
+        assert denied.value.status_code == 403
+
+        item = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79286666666",
+                full_name="Ахмад",
+                situation="Кредиты на 800 тысяч, может прийти в четверг",
+                disposition="booked",
+                appointment_at=local_today(),
+                appointment_note="После обеда",
+                manager_id=manager.id,
+            ),
+        )
+        assert item.lead_status == LeadStatus.IN_PROGRESS
+        assert item.notes.startswith("Кредиты")
+        assert item.appointment_at == local_today()
+        assert item.assigned_manager_id == manager.id
+        assert item.call_attempts == 1
+        assert item.debts  # пустые строки анкеты остаются, колл-центр их не заполняет
+
+        item = update_desk_lead(
+            db,
+            operator,
+            item.id,
+            DeskLeadUpdate(
+                phone="+79286666666",
+                full_name="Ахмад",
+                situation="Кредиты на 800 тысяч, паспорт с собой",
+            ),
+        )
+        assert item.notes == "Кредиты на 800 тысяч, паспорт с собой"
+        assert to_questionnaire_response(item).notes == item.notes
+
+        callback = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79287770000",
+                situation="Подумает до пятницы",
+                disposition="callback",
+                next_call_at=local_today() + timedelta(days=2),
+            ),
+        )
+        assert callback.lead_status == LeadStatus.IN_PROGRESS
+        assert callback.next_call_at == local_today() + timedelta(days=2)
+        assert callback.appointment_at is None
+
+        lost = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79287771111",
+                situation="Долг меньше порога",
+                disposition="not_fit",
+                reason="Сумма долга слишком маленькая",
+            ),
+        )
+        assert lost.lead_status == LeadStatus.UNQUALIFIED
+
+    def test_show_after_confirm_splits_manager_fee(self, db):
+        from app.models.client import MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+        from app.services.manager_first_commissions import (
+            get_manager_first_commissions_overview,
+            office_manager_commission,
+        )
+
+        operator = _org_user(db, role=UserRole.OPERATOR, email="fee-op@test.local", full_name="Оператор")
+        manager = _org_user(
+            db,
+            email="fee-manager@test.local",
+            full_name="Менеджер Сбора",
+            organization=operator.organization,
+        )
+        plain = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79280001122",
+                full_name="Петров Пётр Петрович",
+                situation="Кредиты",
+                disposition="booked",
+                appointment_at=local_today(),
+                manager_id=manager.id,
+            ),
+        )
+        plain = mark_showed(db, manager, plain.id)
+        assert plain.showed_at is not None
+        assert plain.brought_by_id is None
+
+        item = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79280001123",
+                full_name="Петров Пётр Петрович",
+                situation="Кредиты, дожим",
+                disposition="booked",
+                appointment_at=local_today(),
+                manager_id=manager.id,
+            ),
+        )
+        item = confirm_visit(db, operator, item.id)
+        item = mark_showed(db, manager, item.id)
+        assert item.brought_by_id == operator.id
+
+        item, client = create_client_from_questionnaire(
+            db,
+            manager,
+            item.id,
+            QuestionnaireCreateClientRequest(contract_date=local_today()),
+        )
+        assert client.brought_by_id == operator.id
+        client.engagement_stage = EngagementStage.BANKRUPTCY
+        db.commit()
+        assert office_manager_commission(client) == MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+        overview = get_manager_first_commissions_overview(
+            db, manager, month=local_today().strftime("%Y-%m")
+        )
+        amounts = [row.amount for group in overview.managers for row in group.clients]
+        assert MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT in amounts
+        assert amounts[0] == MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+        assert overview.managers[0].clients[0].call_center_fee == Decimal("3000.00")
+
+    def test_owner_confirm_keeps_call_center_credit(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="own-op@test.local", full_name="Оператор")
+        owner = _org_user(
+            db,
+            role=UserRole.OWNER,
+            email="own-owner@test.local",
+            full_name="Руководитель",
+            organization=operator.organization,
+        )
+        manager = _org_user(
+            db,
+            email="own-manager@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        item = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79280004455",
+                full_name="Контроль Явки",
+                situation="Кредиты",
+                disposition="booked",
+                appointment_at=local_today(),
+                manager_id=manager.id,
+            ),
+        )
+        item = confirm_visit(db, owner, item.id)
+        assert item.followup_by_id == operator.id
+        assert item.appointment_confirmed_at is not None
+        item = mark_showed(db, owner, item.id)
+        assert item.brought_by_id == operator.id
+        from app.services.questionnaires import call_center_payouts
+
+        assert call_center_payouts(db, owner).total_amount == Decimal("0.00")
+        assert call_center_payouts(db, operator).items == []
+        with pytest.raises(HTTPException) as denied:
+            confirm_visit(db, manager, item.id)
+        assert denied.value.status_code == 403
+
+    def test_manager_sends_lead_to_call_center_followup(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="push-op@test.local", full_name="Оператор")
+        manager = _org_user(
+            db,
+            email="push-manager@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        item = create_questionnaire(
+            db,
+            manager,
+            QuestionnaireCreate(full_name="Сидоров Сидор", phone="+79280007788"),
+        )
+        assert item.brought_by_id is None
+        item = request_call_center_followup(db, manager, item.id)
+        assert item.followup_requested_at is not None
+        assert item.brought_by_id is None
+        assert item.lead_status == LeadStatus.IN_PROGRESS
+        visible = list_questionnaires(db, operator)
+        handed = next(row for row in visible if row.id == item.id)
+        assert handed.followup_requested_at is not None
+        note = db.scalar(
+            select(Notification).where(
+                Notification.recipient_id == operator.id,
+                Notification.kind == "lead_followup",
+            )
+        )
+        assert note is not None
+        assert note.questionnaire_id == item.id
+        with pytest.raises(HTTPException) as denied:
+            request_call_center_followup(db, operator, item.id)
+        assert denied.value.status_code == 403
+
+    def test_manager_can_cancel_call_center_followup(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="cancel-op@test.local", full_name="Оператор")
+        manager = _org_user(
+            db,
+            email="cancel-manager@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        item = create_questionnaire(
+            db,
+            manager,
+            QuestionnaireCreate(full_name="Котов Кот", phone="+79280005544"),
+        )
+        item = request_call_center_followup(db, manager, item.id)
+        assert item.followup_requested_at is not None
+        cancelled = cancel_call_center_followup(db, manager, item.id)
+        assert cancelled.followup_requested_at is None
+        visible = list_questionnaires(db, operator)
+        row = next(row for row in visible if row.id == item.id)
+        assert row.followup_requested_at is None
+        again = cancel_call_center_followup(db, manager, item.id)
+        assert again.followup_requested_at is None
+        with pytest.raises(HTTPException) as denied:
+            cancel_call_center_followup(db, operator, item.id)
+        assert denied.value.status_code == 403
+
+    def test_existing_client_anketa_can_be_sent_to_followup(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="old-op@test.local", full_name="Оператор")
+        manager = _org_user(
+            db,
+            email="old-manager@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        item = create_questionnaire(
+            db,
+            manager,
+            QuestionnaireCreate(full_name="Орлов Олег Петрович", phone="+79280006677"),
+        )
+        item, _client = create_client_from_questionnaire(
+            db,
+            manager,
+            item.id,
+            QuestionnaireCreateClientRequest(),
+        )
+        assert item.lead_status == LeadStatus.CONVERTED
+        item = request_call_center_followup(db, manager, item.id)
+        assert item.lead_status == LeadStatus.CONVERTED
+        assert item.followup_requested_at is not None
+        assert item.brought_by_id is None
+        visible = list_questionnaires(db, operator)
+        handed = next(row for row in visible if row.id == item.id)
+        assert handed.followup_requested_at is not None
+
+    def test_kanban_stage_moves_instant(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="kanban-op@test.local", full_name="Оператор")
+        manager = _org_user(
+            db,
+            email="kanban-manager@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        item = create_questionnaire(
+            db,
+            manager,
+            QuestionnaireCreate(full_name="Канбан Клиент", phone="+79280009900"),
+        )
+        booked = move_questionnaire_stage(
+            db, operator, item.id, QuestionnaireStageMove(stage="booked")
+        )
+        assert booked.lead_status == LeadStatus.IN_PROGRESS
+        assert booked.appointment_at == local_today() + timedelta(days=1)
+        assert booked.assigned_manager_id == manager.id
+        assert booked.followup_by_id == operator.id
+        assert booked.brought_by_id is None
+
+        lost = move_questionnaire_stage(
+            db, operator, booked.id, QuestionnaireStageMove(stage="lost")
+        )
+        assert lost.lead_status == LeadStatus.UNQUALIFIED
+        assert lost.unqualified_reason == STAGE_UNQUALIFY_REASON
+        assert lost.appointment_at is None
+
+        talk = move_questionnaire_stage(
+            db, operator, lost.id, QuestionnaireStageMove(stage="talk")
+        )
+        assert talk.lead_status == LeadStatus.IN_PROGRESS
+        assert talk.unqualified_reason is None
+
+        converted, _client = create_client_from_questionnaire(
+            db,
+            manager,
+            talk.id,
+            QuestionnaireCreateClientRequest(),
+        )
+        with pytest.raises(HTTPException) as blocked:
+            move_questionnaire_stage(
+                db, operator, converted.id, QuestionnaireStageMove(stage="callback")
+            )
+        assert blocked.value.status_code == 409
+
+    def test_rebook_then_second_miss_closes(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="miss-op@test.local", full_name="Оператор")
+        manager = _org_user(
+            db,
+            email="miss-manager@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        item = create_desk_lead(
+            db,
+            operator,
+            DeskLeadCreate(
+                phone="+79280002233",
+                full_name="Орлов Олег",
+                situation="Долги",
+                disposition="booked",
+                appointment_at=local_today() - timedelta(days=1),
+                manager_id=manager.id,
+            ),
+        )
+        item = rebook_visit(
+            db,
+            operator,
+            item.id,
+            VisitRebookRequest(
+                appointment_at=local_today() + timedelta(days=1),
+                manager_id=manager.id,
+                appointment_note="Паспорт",
+            ),
+        )
+        assert item.no_show_count == 1
+        assert item.appointment_confirmed_at is None
+        stored = db.get(ClientQuestionnaire, item.id)
+        stored.appointment_at = local_today() - timedelta(days=1)
+        db.commit()
+        rows = list_questionnaires(db, operator)
+        closed = next(row for row in rows if row.id == item.id)
+        assert closed.lead_status == LeadStatus.UNQUALIFIED
+        assert closed.unqualified_reason == "Вторая неявка"
+
+    def test_fourth_no_answer_closes_lead(self, db):
+        operator = _org_user(db, role=UserRole.OPERATOR, email="na-op@test.local", full_name="Оператор")
+        item = create_questionnaire(
+            db,
+            operator,
+            _minimal_payload(full_name="Тихий", phone="+7 928 000-33-44"),
+        )
+        for _ in range(3):
+            item = log_questionnaire_call(
+                db,
+                operator,
+                item.id,
+                QuestionnaireCallCreate(outcome=LeadCallOutcome.NO_ANSWER),
+            )
+            assert item.lead_status == LeadStatus.NO_ANSWER
+        item = log_questionnaire_call(
+            db,
+            operator,
+            item.id,
+            QuestionnaireCallCreate(outcome=LeadCallOutcome.NO_ANSWER),
+        )
+        assert item.lead_status == LeadStatus.UNQUALIFIED
+        assert item.call_attempts == 4
 
 
 class TestQuestionnairePdf:

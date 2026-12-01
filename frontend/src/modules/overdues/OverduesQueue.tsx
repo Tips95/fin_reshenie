@@ -14,6 +14,7 @@ import {
   todayIsoDate,
 } from "@/lib/format";
 import type { CollectionCallResult, OverdueQueueItem } from "@/lib/types";
+import { ClientQuickModal } from "@/modules/clients/ClientQuickModal";
 
 const CALL_RESULTS: CollectionCallResult[] = [
   "reached",
@@ -63,6 +64,7 @@ export function OverduesQueue() {
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [query, setQuery] = useState("");
+  const [openClientId, setOpenClientId] = useState<string | null>(null);
   const today = todayIsoDate();
 
   const load = useCallback(async () => {
@@ -165,6 +167,14 @@ export function OverduesQueue() {
       />
 
       {error ? <p className="alert-danger">{error}</p> : null}
+      {openClientId ? (
+        <ClientQuickModal
+          id={openClientId}
+          returnHref="/overdues"
+          tab="payments"
+          onClose={() => setOpenClientId(null)}
+        />
+      ) : null}
 
       {items.length === 0 ? (
         <p className="alert-success">Просроченных платежей нет.</p>
@@ -224,12 +234,13 @@ export function OverduesQueue() {
                     <div className="flex flex-col gap-3 p-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                          <Link
-                            href={`/clients/${item.client_id}?tab=payments`}
+                          <button
+                            type="button"
                             className="text-[15px] font-semibold text-foreground hover:text-brand-700"
+                            onClick={() => setOpenClientId(item.client_id)}
                           >
                             {formatShortName(item.full_name)}
-                          </Link>
+                          </button>
                           <span className="text-xs text-muted">мес. {item.month_number}</span>
                         </div>
 

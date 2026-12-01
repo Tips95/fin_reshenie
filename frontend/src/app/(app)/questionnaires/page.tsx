@@ -19,12 +19,16 @@ import { formatDate, formatMoney, isLeadAppointmentDue, isLeadCallbackDue, leadS
 import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
 import type { LeadManagerOption, LeadStatus, QuestionnaireBrief } from "@/lib/types";
 import {
+  canAssignLeads,
   canOpenClientCards,
   canSuperviseLeads,
   canUseQuestionnaires,
+  isCallOperator,
   isCollectionStaff,
   isRemoteAgent,
 } from "@/lib/organization-features";
+import { CallDeskBoard } from "@/modules/questionnaires/CallDeskBoard";
+import { LeadAnketaModal } from "@/modules/questionnaires/LeadAnketaModal";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
 type StatusFilter = LeadStatus | "all" | "due" | "appointment";
@@ -45,16 +49,6 @@ function leadTitle(item: QuestionnaireBrief): string {
   if (name) return name;
   const phone = formatPhoneDisplay(item.phone);
   return phone === "—" ? "Без имени" : phone;
-}
-
-function leadQueueRank(item: QuestionnaireBrief): number {
-  if (isLeadAppointmentDue(item)) return 0;
-  if (isLeadCallbackDue(item)) return 1;
-  if (item.lead_status === "new") return 2;
-  if (item.lead_status === "in_progress") return 3;
-  if (item.lead_status === "no_answer") return 4;
-  if (item.lead_status === "unqualified") return 5;
-  return 6;
 }
 
 function matchesStatus(item: QuestionnaireBrief, filter: StatusFilter): boolean {
@@ -90,12 +84,40 @@ function QuestionnairesPageContent() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [listPage, setListPage] = useState(1);
+  const [handoffId, setHandoffId] = useState<string | null>(null);
+  const [deskReload, setDeskReload] = useState(0);
+  const [openLeadId, setOpenLeadId] = useState<string | null>(null);
   const LIST_PAGE_SIZE = 50;
   const canEdit = canUseQuestionnaires(user);
   const hideAmounts = isCollectionStaff(user);
   const supervises = canSuperviseLeads(user);
+  const canAssign = canAssignLeads(user);
+  const callOperator = isCallOperator(user);
   const showClientLinks = canOpenClientCards(user);
   const agentMode = isRemoteAgent(user);
+
+  async function handoff(id: string) {
+    const current = items.find((item) => item.id === id);
+    const active = Boolean(current?.followup_requested_at);
+    setHandoffId(id);
+    try {
+      const next = active
+        ? await questionnairesApi.cancelFollowup(id)
+        : await questionnairesApi.requestFollowup(id);
+      setItems((rows) => rows.map((item) => (item.id === id ? { ...item, ...next } : item)));
+      setDeskReload((value) => value + 1);
+    } catch (err) {
+      setError(
+        err instanceof ApiRequestError
+          ? err.message
+          : active
+            ? "Не удалось снять дожим"
+            : "Не удалось передать на дожим",
+      );
+    } finally {
+      setHandoffId(null);
+    }
+  }
 
   const createdOn = searchParams.get("created_on") || "";
   const createdBy = searchParams.get("created_by") || "";
@@ -120,7 +142,11 @@ function QuestionnairesPageContent() {
   }, [canEdit, user, router]);
 
   useEffect(() => {
-    if (!supervises) return;
+    if (callOperator) setStatusFilter("appointment");
+  }, [callOperator]);
+
+  useEffect(() => {
+    if (!canAssign) return;
     void (async () => {
       try {
         setManagers(await questionnairesApi.managers());
@@ -128,7 +154,7 @@ function QuestionnairesPageContent() {
         setManagers([]);
       }
     })();
-  }, [supervises]);
+  }, [canAssign]);
 
   useEffect(() => {
     if (!canEdit) return;
@@ -178,13 +204,7 @@ function QuestionnairesPageContent() {
       items
         .filter((item) => matchesStatus(item, statusFilter))
         .slice()
-        .sort((left, right) => {
-          const rank = leadQueueRank(left) - leadQueueRank(right);
-          if (rank !== 0) return rank;
-          const appointmentCmp = (left.appointment_at || "").localeCompare(right.appointment_at || "");
-          if (appointmentCmp !== 0) return appointmentCmp;
-          return (left.next_call_at || "").localeCompare(right.next_call_at || "");
-        }),
+        .sort((left, right) => right.created_at.localeCompare(left.created_at)),
     [items, statusFilter],
   );
 
@@ -212,9 +232,11 @@ function QuestionnairesPageContent() {
         subtitle={
           agentMode
             ? "Клиенты, которых вы привели. Статус и вознаграждение — в кабинете."
-            : hideAmounts
-              ? "Все лиды компании. Если клиент ещё не создан — можно начать сбор документов."
-              : "Заводите каждого, кому звоните. Анкета сохраняется в любой момент — обязателен только телефон."
+            : callOperator
+              ? "Записывайте на приём и закрепляйте за менеджером. Кто придёт сегодня — в уведомлениях."
+              : hideAmounts
+                ? "Все лиды компании. Если клиент ещё не создан — можно начать сбор документов."
+                : "Заводите каждого, кому звоните. Анкета сохраняется в любой момент — обязателен только телефон."
         }
         action={
           <Button type="button" data-tour="new-lead" onClick={() => router.push("/questionnaires/new")}>
@@ -222,6 +244,18 @@ function QuestionnairesPageContent() {
           </Button>
         }
       />
+
+      {user?.role === "owner" ? <CallDeskBoard mode="owner" reloadToken={deskReload} /> : null}
+
+      {openLeadId ? (
+        <LeadAnketaModal
+          id={openLeadId}
+          onClose={() => setOpenLeadId(null)}
+          onChanged={(next) =>
+            setItems((current) => current.map((item) => (item.id === next.id ? { ...item, ...next } : item)))
+          }
+        />
+      ) : null}
 
       {createdOn ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-xs shadow-soft">
@@ -251,7 +285,8 @@ function QuestionnairesPageContent() {
         {STATUS_FILTERS.map((filter) => {
           const active = statusFilter === filter.value;
           const count = counts[filter.value];
-          const dueIdle = filter.value === "due" && !active && count > 0;
+          const dueIdle =
+            (filter.value === "due" || filter.value === "appointment") && !active && count > 0;
           return (
             <button
               key={filter.value}
@@ -279,7 +314,9 @@ function QuestionnairesPageContent() {
         className={
           supervises
             ? "grid gap-2 sm:grid-cols-[1fr_160px_220px]"
-            : "grid gap-2 sm:grid-cols-[1fr]"
+            : canAssign
+              ? "grid gap-2 sm:grid-cols-[1fr_220px]"
+              : "grid gap-2 sm:grid-cols-[1fr]"
         }
       >
         <Input
@@ -303,7 +340,7 @@ function QuestionnairesPageContent() {
             title="Дата заведения"
           />
         ) : null}
-        {supervises ? (
+        {canAssign ? (
           <Select
             value={managerFilter}
             onChange={(event) => {
@@ -373,16 +410,50 @@ function QuestionnairesPageContent() {
                 const tel = phoneToTelHref(item.phone);
                 const phoneLabel = formatPhoneDisplay(item.phone);
                 return (
-                  <tr key={item.id} className={due ? "is-callback-due" : undefined}>
+                  <tr
+                    key={item.id}
+                    className={due ? "is-callback-due cursor-pointer" : "cursor-pointer"}
+                    onDoubleClick={() => setOpenLeadId(item.id)}
+                    title="Клик по имени или двойной клик — анкета"
+                  >
                     <td data-label="Клиент">
-                      <Link href={`/questionnaires/${item.id}`} className="font-medium text-brand-700">
-                        {leadTitle(item)}
-                      </Link>
-                      {item.lead_status === "unqualified" && item.unqualified_reason ? (
-                        <p className="mt-0.5 text-[11px] leading-tight text-muted">
-                          {item.unqualified_reason}
-                        </p>
-                      ) : null}
+                      <div className="flex min-w-0 flex-col items-end gap-1.5 lg:items-start">
+                        <button
+                          type="button"
+                          className="max-w-full break-words text-left font-medium text-brand-700 hover:text-brand-600"
+                          onClick={() => setOpenLeadId(item.id)}
+                        >
+                          {leadTitle(item)}
+                        </button>
+                        {item.lead_status === "unqualified" && item.unqualified_reason ? (
+                          <p className="max-w-full text-[11px] leading-tight text-muted">
+                            {item.unqualified_reason}
+                          </p>
+                        ) : null}
+                        {!agentMode && item.lead_status !== "unqualified" && !item.showed_at ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={item.followup_requested_at ? "danger" : "primary"}
+                            className={
+                              item.followup_requested_at
+                                ? "shrink-0"
+                                : "shrink-0 border-status-warning-solid bg-status-warning-solid text-white hover:opacity-90"
+                            }
+                            disabled={handoffId === item.id}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handoff(item.id);
+                            }}
+                          >
+                            {handoffId === item.id
+                              ? "…"
+                              : item.followup_requested_at
+                                ? "Снять дожим"
+                                : "Дожим"}
+                          </Button>
+                        ) : null}
+                      </div>
                     </td>
                     <td data-label="Телефон" className="whitespace-nowrap">
                       {tel ? (
@@ -456,10 +527,17 @@ function QuestionnairesPageContent() {
   );
 }
 
+function QuestionnairesGate() {
+  const { user, loading } = useAuth();
+  if (loading || !user) return <LoadingState text="Загрузка..." />;
+  if (isCallOperator(user)) return <CallDeskBoard />;
+  return <QuestionnairesPageContent />;
+}
+
 export default function QuestionnairesPage() {
   return (
     <Suspense fallback={<LoadingState text="Загрузка..." />}>
-      <QuestionnairesPageContent />
+      <QuestionnairesGate />
     </Suspense>
   );
 }

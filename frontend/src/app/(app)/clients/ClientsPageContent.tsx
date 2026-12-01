@@ -25,6 +25,7 @@ import {
   isContractStaffRole,
 } from "@/lib/organization-features";
 import { useAuth, getAuthErrorMessage } from "@/modules/auth/AuthProvider";
+import { ClientQuickModal } from "@/modules/clients/ClientQuickModal";
 
 type SortField = ClientListSortField;
 type SortDir = "asc" | "desc";
@@ -150,6 +151,7 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
   const [exportError, setExportError] = useState<string | null>(null);
   const [savingField, setSavingField] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [openClientId, setOpenClientId] = useState<string | null>(null);
   const [form, setForm] = useState({
     full_name: "",
     phone: PHONE_PREFIX,
@@ -507,6 +509,13 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
       {toast && (
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       )}
+      {openClientId ? (
+        <ClientQuickModal
+          id={openClientId}
+          returnHref={listReturnUrl}
+          onClose={() => setOpenClientId(null)}
+        />
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Link
           href="/clients/collection"
@@ -847,11 +856,14 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                   <article
                     key={client.id}
                     className={cn(
-                      "mobile-client-card",
+                      "mobile-client-card cursor-pointer",
                       isOverdue && "mobile-client-card-overdue",
                     )}
+                    onClick={() => setOpenClientId(client.id)}
+                    onDoubleClick={() => setOpenClientId(client.id)}
+                    title="Нажмите, чтобы открыть"
                   >
-                    <Link href={clientDetailHref(client.id, listReturnUrl)} className="block">
+                    <div className="block">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p
@@ -935,14 +947,17 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                           <Badge tone="success">За вами</Badge>
                         ) : null}
                       </div>
-                    </Link>
+                    </div>
                     {isManager && isCollectionView && isFullClient(client) && !client.assigned_manager_id ? (
                       <Button
                         type="button"
                         variant="secondary"
                         className="mt-2 w-full"
                         disabled={savingField === `${client.id}:claim`}
-                        onClick={() => handleClaimClient(client.id)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleClaimClient(client.id);
+                        }}
                       >
                         {savingField === `${client.id}:claim` ? "Закрепление..." : "Принять в работу"}
                       </Button>
@@ -1010,17 +1025,20 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                   return (
                   <tr
                     key={client.id}
-                    className={isOverdue ? "is-overdue" : undefined}
+                    className={isOverdue ? "is-overdue cursor-pointer" : "cursor-pointer"}
+                    onDoubleClick={() => setOpenClientId(client.id)}
+                    title="Двойной клик — быстрый просмотр"
                   >
                     <td>
-                      <Link
-                        href={clientDetailHref(client.id, listReturnUrl)}
-                        className={`link-brand ${
+                      <button
+                        type="button"
+                        className={`link-brand text-left ${
                           isOverdue ? "text-status-danger-text hover:text-status-danger-solid" : ""
                         }`}
+                        onClick={() => setOpenClientId(client.id)}
                       >
                         {formatShortName(client.full_name)}
-                      </Link>
+                      </button>
                     </td>
                     <td className="text-muted">{client.phone}</td>
                     <td className="text-muted">

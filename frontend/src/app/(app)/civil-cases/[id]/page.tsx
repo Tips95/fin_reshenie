@@ -607,7 +607,10 @@ export default function CivilCaseDetailPage() {
             </div>
             <div>
               <dt className="text-muted">Цена</dt>
-              <dd>{formatMoney(item.price)}</dd>
+              <dd>
+                {formatMoney(item.price)}
+                {item.call_center_fee ? ` · колл-центр 5% ${formatMoney(item.call_center_fee)}` : ""}
+              </dd>
             </div>
             <div>
               <dt className="text-muted">Кто заключил</dt>

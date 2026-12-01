@@ -16,6 +16,7 @@ class ManagerFirstCommissionClientItem(BaseModel):
     collected_at: datetime | None = None
     from_agent: bool = False
     first_payment_date: date | None = None
+    call_center_fee: Decimal | None = None
 
 
 class ManagerFirstCommissionManagerRow(BaseModel):

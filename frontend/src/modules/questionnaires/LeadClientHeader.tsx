@@ -30,7 +30,10 @@ export function LeadClientHeader({
   onCreateClient,
   onOpenClient,
   onDelete,
+  onRequestFollowup,
   canOpenClient,
+  canCreateClient = true,
+  canHandoff = false,
   agentMode = false,
 }: {
   item: Questionnaire;
@@ -45,7 +48,10 @@ export function LeadClientHeader({
   onCreateClient: () => void;
   onOpenClient: () => void;
   onDelete: () => void;
+  onRequestFollowup?: () => void;
   canOpenClient: boolean;
+  canCreateClient?: boolean;
+  canHandoff?: boolean;
 }) {
   const title = item.full_name.trim() || formatPhoneDisplay(item.phone) || "Лид без имени";
   const phoneLabel = formatPhoneDisplay(item.phone);
@@ -56,30 +62,48 @@ export function LeadClientHeader({
 
   return (
     <header className="rounded-xl border border-border bg-surface p-4 shadow-card sm:p-5">
-      <div className="flex flex-wrap items-start gap-3 sm:gap-4">
-        <InitialsAvatar name={item.full_name} phone={item.phone} />
+      <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 items-start gap-3 sm:gap-4">
+          <InitialsAvatar name={item.full_name} phone={item.phone} />
 
-        <div className="min-w-0 flex-1 basis-[12rem]">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-              {title}
-            </h1>
-            <Badge tone={leadStatusTone(item.lead_status)}>{leadStatusLabel(item.lead_status)}</Badge>
-          </div>
-          <p className="mt-1 text-sm text-muted">
-            {item.client_id ? "Привязан к карточке клиента" : "Клиент ещё не заведён"}
-            {item.assigned_manager_name || item.created_by_name
-              ? ` · ${item.assigned_manager_name || item.created_by_name}`
-              : ""}
-          </p>
-          {item.source_agent_name && !agentMode ? (
-            <p className="mt-0.5 text-xs font-medium text-brand-700">
-              Привёл удалённый менеджер: {item.source_agent_name}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="min-w-0 break-words text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+                {title}
+              </h1>
+              <Badge tone={leadStatusTone(item.lead_status)}>{leadStatusLabel(item.lead_status)}</Badge>
+              {item.followup_requested_at && !item.showed_at ? <Badge tone="warning">Дожим</Badge> : null}
+            </div>
+            <p className="mt-1 text-sm text-muted">
+              {item.client_id ? "Привязан к карточке клиента" : "Клиент ещё не заведён"}
+              {item.assigned_manager_name || item.created_by_name
+                ? ` · ${item.assigned_manager_name || item.created_by_name}`
+                : ""}
             </p>
-          ) : null}
+            {item.source_agent_name && !agentMode ? (
+              <p className="mt-0.5 text-xs font-medium text-brand-700">
+                Привёл удалённый менеджер: {item.source_agent_name}
+              </p>
+            ) : null}
+          </div>
         </div>
 
-        <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto sm:max-w-full sm:justify-end">
+        <div className="flex flex-wrap items-center gap-2">
+          {canHandoff && !unqualified && !item.showed_at ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={item.followup_requested_at ? "danger" : "primary"}
+              className={
+                item.followup_requested_at
+                  ? undefined
+                  : "border-status-warning-solid bg-status-warning-solid text-white hover:opacity-90"
+              }
+              onClick={onRequestFollowup}
+            >
+              {item.followup_requested_at ? "Снять дожим" : "Дожим"}
+            </Button>
+          ) : null}
           {tel ? (
             <Button
               type="button"
@@ -120,7 +144,7 @@ export function LeadClientHeader({
                 Карточка клиента
               </Button>
             ) : null
-          ) : (
+          ) : canCreateClient ? (
             <Button
               type="button"
               size="sm"
@@ -129,7 +153,7 @@ export function LeadClientHeader({
             >
               {creatingClient ? "Создание..." : "Создать клиента"}
             </Button>
-          )}
+          ) : null}
           {canDelete ? (
             <ActionMenu label="Дополнительные действия" align="right">
               <ActionMenuItem tone="danger" disabled={deleting} onClick={onDelete}>

@@ -237,6 +237,34 @@ def get_dashboard_summary(
     today = date.today()
     period_month, month_start, month_end, is_current_month = _resolve_period(month, today)
 
+    if user.role == UserRole.OPERATOR:
+        empty = _empty_breakdown()
+        empty_collection = _empty_document_collection()
+        return DashboardSummary(
+            period_month=period_month,
+            is_current_month=is_current_month,
+            clients_total=0,
+            clients_active=0,
+            clients_overdue=0,
+            expected_this_month=Decimal("0.00"),
+            collected_this_month=Decimal("0.00"),
+            cash_received_this_month=Decimal("0.00"),
+            overdue_amount=Decimal("0.00"),
+            total_remainder=Decimal("0.00"),
+            total_collected=Decimal("0.00"),
+            active_contract_total=Decimal("0.00"),
+            monthly_expenses=Decimal("0.00"),
+            fixed_monthly_expenses=Decimal("0.00"),
+            one_time_expenses_this_month=Decimal("0.00"),
+            mandatory_paid_total=empty,
+            mandatory_paid_this_month=empty,
+            document_collection_total=empty_collection,
+            document_collection_this_month=empty_collection,
+            contracts_signed_this_month=0,
+            org_profit_total=Decimal("0.00"),
+            net_profit_this_month=Decimal("0.00"),
+        )
+
     clients = list(db.scalars(_visible_clients_stmt(user)))
     active_clients = [client for client in clients if client.status == ClientStatus.ACTIVE]
     client_ids = [client.id for client in clients]

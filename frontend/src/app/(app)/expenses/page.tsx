@@ -805,6 +805,8 @@ export default function ExpensesPage() {
     const target = historyMonthFilter || periodMonth;
     const items = payments.filter((payment) => payment.period_month.slice(0, 7) === target);
     return [...items].sort((a, b) => {
+      const createdCmp = (b.created_at || "").localeCompare(a.created_at || "");
+      if (createdCmp !== 0) return createdCmp;
       const monthCmp = b.period_month.localeCompare(a.period_month);
       if (monthCmp !== 0) return monthCmp;
       return b.payment_date.localeCompare(a.payment_date);
@@ -879,7 +881,7 @@ export default function ExpensesPage() {
         id="manager-payouts"
         dot="brand"
         title={`Менеджерские выплаты · ${formatMonthLabel(periodMonth)}`}
-        description="С октября 2026: 10 000 ₽ за своего клиента с договором на банкротство (по дате договора). За клиента от удалённого менеджера — 5 000 ₽ после первого платежа. 1 000 ₽ за доверенность сюда не входит."
+        description="С октября 2026: 10 000 ₽ за своего клиента с договором на банкротство (по дате договора). Если в офис довела колл-центр — менеджеру 7 000 ₽ и ей 3 000 ₽. За клиента от удалённого менеджера — 5 000 ₽ после первого платежа. 1 000 ₽ за доверенность сюда не входит."
       >
         {managerPayouts ? (
           <>
@@ -958,6 +960,11 @@ export default function ExpensesPage() {
                                   {item.from_agent ? (
                                     <span className="ml-1.5 text-[10px] font-semibold uppercase text-muted">
                                       от агента
+                                    </span>
+                                  ) : null}
+                                  {item.call_center_fee ? (
+                                    <span className="ml-1.5 text-[10px] font-semibold uppercase text-muted">
+                                      колл-центр 3 000
                                     </span>
                                   ) : null}
                                 </td>

@@ -1,9 +1,9 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.enums import LeadCallOutcome, LeadStatus
 from app.services.questionnaire_defaults import (
@@ -181,6 +181,74 @@ class QuestionnaireAssignRequest(BaseModel):
     manager_id: UUID | None = None
 
 
+DeskDisposition = Literal["booked", "callback", "no_answer", "not_fit"]
+
+
+class DeskLeadCreate(BaseModel):
+    """Карточка колл-центра после звонка: телефон, суть и исход. Анкета не заполняется."""
+
+    phone: str = Field(max_length=32)
+    full_name: str = Field(default="", max_length=255)
+    situation: str = Field(min_length=1, max_length=4000)
+    disposition: DeskDisposition
+    appointment_at: date | None = None
+    appointment_note: str | None = Field(default=None, max_length=2000)
+    next_call_at: date | None = None
+    manager_id: UUID | None = None
+    reason: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("full_name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        return " ".join(value.strip().split())
+
+    @field_validator("situation")
+    @classmethod
+    def normalize_situation(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("Опишите ситуацию клиента")
+        return text
+
+    @field_validator("appointment_note", "reason")
+    @classmethod
+    def normalize_optional(cls, value: str | None) -> str | None:
+        text = (value or "").strip()
+        return text or None
+
+    @model_validator(mode="after")
+    def check_disposition(self) -> "DeskLeadCreate":
+        if self.disposition == "booked":
+            if self.appointment_at is None:
+                raise ValueError("Укажите дату приёма")
+            if self.manager_id is None:
+                raise ValueError("Закрепите клиента за менеджером")
+        if self.disposition == "callback" and self.next_call_at is None:
+            raise ValueError("Укажите дату перезвона")
+        if self.disposition == "not_fit" and not self.reason:
+            raise ValueError("Напишите, почему клиент не подходит")
+        return self
+
+
+class DeskLeadUpdate(BaseModel):
+    phone: str = Field(max_length=32)
+    full_name: str = Field(default="", max_length=255)
+    situation: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("full_name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        return " ".join(value.strip().split())
+
+    @field_validator("situation")
+    @classmethod
+    def normalize_situation(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("Опишите ситуацию клиента")
+        return text
+
+
 class QuestionnaireAppointmentRequest(BaseModel):
     appointment_at: date | None = None
     appointment_note: str | None = Field(default=None, max_length=2000)
@@ -288,11 +356,50 @@ class QuestionnaireBrief(BaseModel):
     call_attempts: int = 0
     appointment_at: date | None = None
     appointment_note: str | None = None
+    appointment_confirmed_at: datetime | None = None
+    showed_at: datetime | None = None
+    no_show_count: int = 0
+    followup_by_id: UUID | None = None
+    brought_by_id: UUID | None = None
+    followup_requested_at: datetime | None = None
+    notes: str | None = None
     assigned_manager_id: UUID | None = None
     assigned_manager_name: str | None = None
     source_agent_id: UUID | None = None
     source_agent_name: str | None = None
     pd_consent_at: datetime | None = None
+
+
+class VisitRebookRequest(BaseModel):
+    appointment_at: date
+    appointment_note: str | None = None
+    manager_id: UUID
+
+    @field_validator("appointment_note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        text = (value or "").strip()
+        return text or None
+
+
+class QuestionnaireStageMove(BaseModel):
+    """Мгновенный перенос карточки по колонкам канбана колл-центра."""
+
+    stage: Literal["new", "callback", "talk", "booked", "lost"]
+
+
+class CallCenterPayoutItem(BaseModel):
+    kind: str
+    title: str
+    happened_on: date
+    amount: Decimal
+    ready: bool
+    operator_name: str | None = None
+
+
+class CallCenterPayouts(BaseModel):
+    total_amount: Decimal
+    items: list[CallCenterPayoutItem] = Field(default_factory=list)
 
 
 class QuestionnaireResponse(QuestionnaireBrief):

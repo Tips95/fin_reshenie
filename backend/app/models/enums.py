@@ -20,6 +20,8 @@ class UserRole(str, enum.Enum):
     AGENT = "agent"
     # Коллектор: просрочки, заметки, результат звонка и дата обещанной оплаты.
     COLLECTOR = "collector"
+    # Колл-центр: записывает лида на приём и закрепляет его за менеджером офиса.
+    OPERATOR = "operator"
 
 
 class CollectionCallResult(str, enum.Enum):

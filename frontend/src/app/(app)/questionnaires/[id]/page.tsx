@@ -5,8 +5,14 @@ import { useParams, useRouter } from "next/navigation";
 
 import { BackLink, Button, EmptyState, LoadingState, Toast } from "@/components/ui";
 import { ApiRequestError, getDuplicateClientId, questionnairesApi } from "@/lib/api-client";
-import { canOpenClientCards, canSuperviseLeads, isRemoteAgent } from "@/lib/organization-features";
+import {
+  canAssignLeads,
+  canOpenClientCards,
+  isCallOperator,
+  isRemoteAgent,
+} from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
 import { CallHistoryTimeline } from "@/modules/questionnaires/CallHistoryTimeline";
 import {
   DeleteLeadModal,
@@ -89,7 +95,7 @@ export default function QuestionnaireDetailPage() {
   }, [params.id, reloadKey]);
 
   useEffect(() => {
-    if (!canSuperviseLeads(user)) return;
+    if (!canAssignLeads(user)) return;
     void (async () => {
       try {
         setManagers(await questionnairesApi.managers());
@@ -190,6 +196,34 @@ export default function QuestionnaireDetailPage() {
     }
   }
 
+  async function handleFollowup() {
+    if (!item) return;
+    const active = Boolean(item.followup_requested_at);
+    try {
+      setItem(
+        active
+          ? await questionnairesApi.cancelFollowup(item.id)
+          : await questionnairesApi.requestFollowup(item.id),
+      );
+      setToast({
+        message: active
+          ? "Дожим снят. Лид убран из очереди колл-центра."
+          : "Лид у колл-центра. Его видно в очереди «Дожим».",
+        tone: "success",
+      });
+    } catch (error) {
+      setToast({
+        message:
+          error instanceof ApiRequestError
+            ? error.message
+            : active
+              ? "Не удалось снять дожим"
+              : "Не удалось передать на дожим",
+        tone: "error",
+      });
+    }
+  }
+
   async function handleDelete() {
     setDeleting(true);
     try {
@@ -273,15 +307,20 @@ export default function QuestionnaireDetailPage() {
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       ) : null}
 
-      <BackLink href="/questionnaires">{agentMode ? "К моим клиентам" : "К списку лидов"}</BackLink>
+      <BackLink href="/questionnaires">
+        {isCallOperator(user) ? "К воронке" : agentMode ? "К моим клиентам" : "К списку лидов"}
+      </BackLink>
 
       <LeadClientHeader
         item={item}
         agentMode={agentMode}
         canDelete={user?.role === "owner"}
+        canHandoff={!isCallOperator(user) && !agentMode}
+        onRequestFollowup={() => void handleFollowup()}
         deleting={deleting}
         creatingClient={creatingClient || saving}
         canOpenClient={canOpenClientCards(user)}
+        canCreateClient={!isCallOperator(user)}
         onCallAnswered={() => setPanelForm("answered")}
         onCallNoAnswer={() => setPanelForm("no_answer")}
         onBookAppointment={() => setPanelForm("appointment")}
@@ -295,6 +334,25 @@ export default function QuestionnaireDetailPage() {
         onDelete={() => setDeleteOpen(true)}
       />
 
+      {isCallOperator(user) ? (
+        <div className="space-y-4">
+          <CallDeskCard
+            item={item}
+            onUpdated={setItem}
+            onError={(message) => setToast({ message, tone: "error" })}
+          />
+          <LeadPanel
+            item={item}
+            visitRole="operator"
+            managers={managers}
+            canAssign={canAssignLeads(user)}
+            onOpenAction={setPanelForm}
+            onUpdated={setItem}
+            onError={(message) => setToast({ message, tone: "error" })}
+          />
+          <CallHistoryTimeline calls={item.calls} />
+        </div>
+      ) : (
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
         <LeadSectionNav active={active} onSelect={scrollTo} />
 
@@ -312,9 +370,10 @@ export default function QuestionnaireDetailPage() {
 
           <LeadPanel
             item={item}
+            visitRole={user?.role === "owner" ? "owner" : agentMode ? "agent" : "office"}
             agentMode={agentMode}
             managers={managers}
-            canAssign={canSuperviseLeads(user)}
+            canAssign={canAssignLeads(user)}
             onOpenAction={setPanelForm}
             onUpdated={(next) => {
               setItem(next);
@@ -370,6 +429,7 @@ export default function QuestionnaireDetailPage() {
           {agentMode ? null : <CallHistoryTimeline calls={item.calls} />}
         </div>
       </div>
+      )}
     </div>
   );
 }

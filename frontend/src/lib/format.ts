@@ -173,6 +173,7 @@ export function statusLabel(status: string): string {
     executor: "Исполнитель",
     agent: "Удалённый менеджер",
     collector: "Коллектор",
+    operator: "Колл-центр",
     salary: "Зарплата",
     rent: "Аренда",
     utilities: "Коммунальные",

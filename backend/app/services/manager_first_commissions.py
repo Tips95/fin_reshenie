@@ -14,7 +14,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.client import (
+    CALL_CENTER_BROUGHT_FEE,
     MANAGER_COMMISSION_FOR_AGENT_CLIENT,
+    MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT,
     MANAGER_FIRST_COMMISSION_SINCE,
     MANAGER_FIRST_PAYMENT_COMMISSION,
     Client,
@@ -50,6 +52,13 @@ def contract_client_filters(organization_id: UUID) -> tuple:
         Client.engagement_stage == EngagementStage.BANKRUPTCY,
         Client.status != ClientStatus.CANCELLED,
     )
+
+
+def office_manager_commission(client: Client) -> Decimal:
+    """Свои 10 000 ₽. Если в офис довела колл-центр — менеджеру 7 000 ₽."""
+    if getattr(client, "brought_by_id", None) is not None:
+        return MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+    return MANAGER_FIRST_PAYMENT_COMMISSION
 
 
 def _empty_overview(month: str) -> ManagerFirstCommissionsOverview:
@@ -93,9 +102,9 @@ def get_manager_first_commissions_overview(
         ).unique()
     )
 
-    office_outstanding_ids = list(
+    office_outstanding_flags = list(
         db.scalars(
-            select(Client.id).where(
+            select(Client.brought_by_id).where(
                 *base_filters,
                 Client.source_agent_id.is_(None),
                 Client.contract_date >= MANAGER_FIRST_COMMISSION_SINCE,
@@ -132,15 +141,26 @@ def get_manager_first_commissions_overview(
         )
     ) or 0
 
-    outstanding_to_pay = (
-        MANAGER_FIRST_PAYMENT_COMMISSION * len(office_outstanding_ids)
-        + MANAGER_COMMISSION_FOR_AGENT_CLIENT * agent_outstanding_count
-    )
+    outstanding_to_pay = sum(
+        (
+            MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+            if brought_by_id is not None
+            else MANAGER_FIRST_PAYMENT_COMMISSION
+            for brought_by_id in office_outstanding_flags
+        ),
+        Decimal("0.00"),
+    ) + MANAGER_COMMISSION_FOR_AGENT_CLIENT * agent_outstanding_count
 
     by_manager: dict[UUID | None, list[ManagerFirstCommissionClientItem]] = defaultdict(list)
     names: dict[UUID | None, str] = {None: "Без менеджера"}
 
-    def add_item(client: Client, amount: Decimal, first_payment_date: date | None) -> None:
+    def add_item(
+        client: Client,
+        amount: Decimal,
+        first_payment_date: date | None,
+        *,
+        call_center_fee: Decimal | None = None,
+    ) -> None:
         manager_id = client.assigned_manager_id
         manager_name = (
             client.assigned_manager.full_name if client.assigned_manager is not None else "Без менеджера"
@@ -158,11 +178,18 @@ def get_manager_first_commissions_overview(
                 collected_at=client.manager_first_commission_collected_at,
                 from_agent=first_payment_date is not None,
                 first_payment_date=first_payment_date,
+                call_center_fee=call_center_fee,
             )
         )
 
     for client in office_clients:
-        add_item(client, MANAGER_FIRST_PAYMENT_COMMISSION, None)
+        brought = getattr(client, "brought_by_id", None) is not None
+        add_item(
+            client,
+            office_manager_commission(client),
+            None,
+            call_center_fee=CALL_CENTER_BROUGHT_FEE if brought else None,
+        )
     for client, first_payment_date in agent_rows:
         add_item(client, MANAGER_COMMISSION_FOR_AGENT_CLIENT, first_payment_date)
 

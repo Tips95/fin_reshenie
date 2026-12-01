@@ -154,7 +154,7 @@ def _load_cases(
             joinedload(CivilCase.executor),
         )
         .where(CivilCase.organization_id == user.organization_id)
-        .order_by(CivilCase.appeal_date.desc(), CivilCase.full_name.asc())
+        .order_by(CivilCase.created_at.desc(), CivilCase.appeal_date.desc())
     )
     if date_from is not None:
         stmt = stmt.where(CivilCase.appeal_date >= date_from)

@@ -27,6 +27,7 @@ TEAM_ROLES = {
     UserRole.CALL_CENTER,
     UserRole.EXECUTOR,
     UserRole.COLLECTOR,
+    UserRole.OPERATOR,
 }
 
 
@@ -54,7 +55,7 @@ def list_users(
     stmt = (
         select(User)
         .where(User.organization_id == current_user.organization_id, User.deleted_at.is_(None))
-        .order_by(User.full_name)
+        .order_by(User.created_at.desc())
     )
     return list(db.scalars(stmt))
 

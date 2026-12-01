@@ -110,7 +110,9 @@ type ToastState = {
 };
 
 function managerCommissionLabel(client: ClientBrief | ClientDetail | null): string {
-  return client && "source_agent_id" in client && client.source_agent_id ? "5 000 ₽" : "10 000 ₽";
+  if (client && "source_agent_id" in client && client.source_agent_id) return "5 000 ₽";
+  if (client && "brought_by_id" in client && client.brought_by_id) return "7 000 ₽";
+  return "10 000 ₽";
 }
 
 function useClientListReturnHref(): string {

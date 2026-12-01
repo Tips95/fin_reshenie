@@ -209,12 +209,14 @@ export function Modal({
   title,
   description,
   children,
+  size = "md",
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   description?: string;
   children: ReactNode;
+  size?: "md" | "xl" | "2xl";
 }) {
   useEffect(() => {
     if (!open) return;
@@ -244,7 +246,10 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className="relative z-10 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-surface p-4 shadow-hover"
+        className={cn(
+          "relative z-10 max-h-[90vh] w-full overflow-y-auto rounded-xl border border-border bg-surface p-4 shadow-hover",
+          size === "2xl" ? "max-w-4xl sm:p-5" : size === "xl" ? "max-w-2xl sm:p-5" : "max-w-lg",
+        )}
       >
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">

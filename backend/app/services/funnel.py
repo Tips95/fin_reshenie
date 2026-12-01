@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from time import monotonic
 from uuid import UUID
@@ -461,11 +461,8 @@ def list_manager_tasks(
     visible_client_ids = {client.id for client in _visible_clients(db, user)}
     filtered = [task for task in tasks if task.client_id in visible_client_ids]
     filtered.sort(
-        key=lambda task: (
-            0 if task.task_type == TaskType.FIRST_PAYMENT_RECORD else 1,
-            -(task.overdue_days or 0),
-            task.created_at,
-        ),
+        key=lambda task: task.created_at or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
     )
     return _tasks_to_responses(db, filtered)
 

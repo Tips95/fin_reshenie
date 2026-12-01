@@ -146,7 +146,7 @@ def list_expense_payments(
         .join(OperatingExpense, OperatingExpense.id == ExpensePayment.expense_id)
         .join(User, User.id == ExpensePayment.created_by)
         .where(OperatingExpense.organization_id == current_user.organization_id)
-        .order_by(ExpensePayment.period_month.desc(), ExpensePayment.payment_date.desc())
+        .order_by(ExpensePayment.created_at.desc(), ExpensePayment.period_month.desc(), ExpensePayment.payment_date.desc())
     )
     if period_month:
         start, end = month_bounds(period_month)
@@ -307,7 +307,7 @@ def list_one_time_expenses(
         select(OneTimeExpense, User.full_name)
         .join(User, User.id == OneTimeExpense.created_by)
         .where(OneTimeExpense.organization_id == current_user.organization_id)
-        .order_by(OneTimeExpense.period_month.desc(), OneTimeExpense.expense_date.desc())
+        .order_by(OneTimeExpense.created_at.desc(), OneTimeExpense.period_month.desc(), OneTimeExpense.expense_date.desc())
     )
     if period_month:
         start, end = month_bounds(period_month)

@@ -15,13 +15,25 @@ class NotificationResponse(BaseModel):
     read_at: datetime | None
 
 
+class TodayAppointment(BaseModel):
+    questionnaire_id: UUID
+    full_name: str
+    phone: str
+    appointment_note: str | None
+    assigned_manager_name: str | None
+    link: str
+    needs_confirm: bool = False
+
+
 class NotificationList(BaseModel):
     items: list[NotificationResponse]
     unread_count: int
+    today_appointments: list[TodayAppointment] = []
 
 
 class NotificationUnreadCount(BaseModel):
     count: int
+    today_count: int = 0
 
 
 class NotificationReadRequest(BaseModel):

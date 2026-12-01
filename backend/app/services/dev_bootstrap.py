@@ -116,8 +116,62 @@ def ensure_schema_updates() -> None:
             ("property_spouse", "TEXT"),
             ("has_weapon", "BOOLEAN"),
             ("weapon_details", "TEXT"),
+            ("appointment_confirmed_at", "DATETIME"),
+            ("showed_at", "DATETIME"),
+            ("no_show_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("followup_by_id", "VARCHAR(36)"),
+            ("brought_by_id", "VARCHAR(36)"),
+            ("followup_requested_at", "DATETIME"),
         ],
     )
+    _add_missing_columns(
+        "clients",
+        [("brought_by_id", "VARCHAR(36)")],
+    )
+    _add_missing_columns(
+        "civil_cases",
+        [("brought_by_id", "VARCHAR(36)")],
+    )
+
+
+def ensure_local_call_center() -> None:
+    """Колонки явки на уже созданной базе. На SQLite — демо-вход колл-центра."""
+    ensure_schema_updates()
+    from app.core.config import settings
+
+    if not settings.DATABASE_URL.startswith("sqlite"):
+        return
+    from app.core.security import get_password_hash
+    from app.models.enums import OrganizationType, UserRole
+    from app.models.organization import Organization
+
+    db = SessionLocal()
+    try:
+        existing = db.scalar(select(User).where(User.email == "operator@reshenie.local").limit(1))
+        if existing is not None:
+            return
+        org = db.scalar(
+            select(Organization)
+            .where(Organization.organization_type == OrganizationType.BANKRUPTCY)
+            .order_by(Organization.created_at.asc())
+            .limit(1)
+        )
+        if org is None:
+            return
+        db.add(
+            User(
+                organization_id=org.id,
+                full_name="Колл-центр",
+                email="operator@reshenie.local",
+                phone=None,
+                password_hash=get_password_hash("operator123"),
+                role=UserRole.OPERATOR,
+                is_active=True,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
 
 
 def bootstrap() -> None:
