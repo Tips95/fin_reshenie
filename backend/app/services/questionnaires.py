@@ -119,6 +119,8 @@ LEAD_OWNER_ROLES = {UserRole.MANAGER, UserRole.HEAD_MANAGER}
 # Руководитель, начальник отдела и колл-центр закрепляют лида за менеджером.
 LEAD_ASSIGN_ROLES = LEAD_SUPERVISOR_ROLES | {UserRole.OPERATOR}
 LEAD_STATS_ROLES = [UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER, UserRole.AGENT]
+# Старый бэклог без примечаний колл-центру не показываем — работаем с лидами с этой даты.
+OPERATOR_QUEUE_FROM = date(2026, 12, 1)
 
 
 def ensure_bankruptcy_org(user: User) -> None:
@@ -135,12 +137,21 @@ AGENT_DUPLICATE_MESSAGE = (
 )
 
 
+def _operator_queue_visible(item: ClientQuestionnaire) -> bool:
+    if item.created_at is None:
+        return False
+    return to_local_date(item.created_at) >= OPERATOR_QUEUE_FROM
+
+
 def manager_can_access_questionnaire(item: ClientQuestionnaire, user: User) -> bool:
     """Менеджер видит свои лиды, анкеты закреплённых за ним клиентов и лиды своих
     удалённых менеджеров (куратор удалённых менеджеров — лиды всех агентов). Агент — только тех, кого привёл сам. Руководитель,
-    начальник отдела, колл-центр и сотрудник сбора документов видят все анкеты организации."""
+    начальник отдела и сотрудник сбора документов видят все анкеты организации.
+    Колл-центр — только лиды с OPERATOR_QUEUE_FROM (старый бэклог скрыт)."""
     if user.role == UserRole.AGENT:
         return item.source_agent_id == user.id
+    if user.role == UserRole.OPERATOR:
+        return _operator_queue_visible(item)
     if user.role != UserRole.MANAGER:
         return True
     if item.created_by_id == user.id or item.assigned_manager_id == user.id:
@@ -157,6 +168,9 @@ def manager_can_access_questionnaire(item: ClientQuestionnaire, user: User) -> b
 def _apply_questionnaire_visibility_filter(stmt, user: User):
     if user.role == UserRole.AGENT:
         return stmt.where(ClientQuestionnaire.source_agent_id == user.id)
+    if user.role == UserRole.OPERATOR:
+        day_start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
+        return stmt.where(ClientQuestionnaire.created_at >= day_start)
     if user.role != UserRole.MANAGER:
         return stmt
     assigned_to_manager = exists(

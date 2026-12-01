@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core.time import local_today
+from app.core.time import local_day_bounds, local_today
 from app.models import Base, Client, ClientQuestionnaire, Notification, Organization, User
 from app.models.enums import (
     EngagementStage,
@@ -48,6 +48,7 @@ from app.services.questionnaires import (
     cancel_call_center_followup,
     move_questionnaire_stage,
     STAGE_UNQUALIFY_REASON,
+    OPERATOR_QUEUE_FROM,
     reopen_questionnaire,
     set_questionnaire_appointment,
     to_questionnaire_response,
@@ -313,6 +314,45 @@ class TestQuestionnaireVisibility:
         assert ids == {one.id, two.id}
         loaded = get_organization_questionnaire(db, questionnaire_id=one.id, user=staff)
         assert loaded.id == one.id
+
+    def test_operator_list_hides_leads_before_queue_cutoff(self, db):
+        operator = _org_user(
+            db,
+            role=UserRole.OPERATOR,
+            email="op-cutoff@test.local",
+            full_name="Оператор",
+        )
+        manager = _org_user(
+            db,
+            email="mgr-cutoff@test.local",
+            full_name="Менеджер",
+            organization=operator.organization,
+        )
+        fresh = create_questionnaire(
+            db, manager, _minimal_payload(full_name="Свежий лид", phone="+7 928 311-11-11")
+        )
+        old = create_questionnaire(
+            db, manager, _minimal_payload(full_name="Старый лид", phone="+7 928 322-22-22")
+        )
+        day_start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
+        old_row = db.get(ClientQuestionnaire, old.id)
+        fresh_row = db.get(ClientQuestionnaire, fresh.id)
+        assert old_row is not None and fresh_row is not None
+        old_row.created_at = day_start - timedelta(hours=1)
+        fresh_row.created_at = day_start
+        db.commit()
+
+        op_ids = {item.id for item in list_questionnaires(db, operator)}
+        assert fresh.id in op_ids
+        assert old.id not in op_ids
+
+        mgr_ids = {item.id for item in list_questionnaires(db, manager)}
+        assert {fresh.id, old.id} <= mgr_ids
+
+        with pytest.raises(HTTPException) as denied:
+            get_organization_questionnaire(db, questionnaire_id=old.id, user=operator)
+        assert denied.value.status_code == 404
+        assert get_organization_questionnaire(db, questionnaire_id=fresh.id, user=operator).id == fresh.id
 
     def test_manager_cannot_open_other_manager_questionnaire(self, db):
         first = _org_user(db, email="first@test.local")
