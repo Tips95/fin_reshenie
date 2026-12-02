@@ -1,4 +1,4 @@
-"""Клиент Green API: отправка текстовых WhatsApp-сообщений."""
+"""Клиент Green API: текст и файлы в WhatsApp."""
 
 from __future__ import annotations
 
@@ -83,6 +83,30 @@ def phone_to_chat_id(phone: str) -> str | None:
     return f"{digits}@c.us"
 
 
+def _require_chat(phone: str, credentials: GreenApiCredentials | None, organization) -> tuple[GreenApiCredentials, str]:
+    creds = credentials or resolve_credentials(organization)
+    if creds is None:
+        raise GreenApiNotConfiguredError("Green API не настроен")
+    chat_id = phone_to_chat_id(phone)
+    if chat_id is None:
+        raise GreenApiError("Некорректный номер телефона")
+    return creds, chat_id
+
+
+def _read_send_result(response: httpx.Response) -> GreenApiSendResult:
+    if response.status_code >= 400:
+        detail = (response.text or "").strip()[:300]
+        raise GreenApiError(f"Green API HTTP {response.status_code}: {detail or 'ошибка'}")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise GreenApiError("Green API вернул не-JSON") from exc
+    id_message = payload.get("idMessage") if isinstance(payload, dict) else None
+    if not id_message:
+        raise GreenApiError("Green API не вернул idMessage")
+    return GreenApiSendResult(id_message=str(id_message))
+
+
 def send_text_message(
     phone: str,
     message: str,
@@ -91,14 +115,7 @@ def send_text_message(
     organization=None,
     timeout: float = 30.0,
 ) -> GreenApiSendResult:
-    creds = credentials or resolve_credentials(organization)
-    if creds is None:
-        raise GreenApiNotConfiguredError("Green API не настроен")
-
-    chat_id = phone_to_chat_id(phone)
-    if chat_id is None:
-        raise GreenApiError("Некорректный номер телефона")
-
+    creds, chat_id = _require_chat(phone, credentials, organization)
     base = creds.api_url.rstrip("/")
     url = f"{base}/waInstance{creds.id_instance}/sendMessage/{creds.api_token}"
     try:
@@ -106,17 +123,30 @@ def send_text_message(
             response = client.post(url, json={"chatId": chat_id, "message": message})
     except httpx.HTTPError as exc:
         raise GreenApiError(f"Сеть Green API: {exc}") from exc
+    return _read_send_result(response)
 
-    if response.status_code >= 400:
-        detail = (response.text or "").strip()[:300]
-        raise GreenApiError(f"Green API HTTP {response.status_code}: {detail or 'ошибка'}")
 
+def send_file_message(
+    phone: str,
+    file_bytes: bytes,
+    filename: str,
+    *,
+    caption: str | None = None,
+    credentials: GreenApiCredentials | None = None,
+    organization=None,
+    timeout: float = 60.0,
+) -> GreenApiSendResult:
+    """Отправляет файл через sendFileByUpload."""
+    creds, chat_id = _require_chat(phone, credentials, organization)
+    base = creds.api_url.rstrip("/")
+    url = f"{base}/waInstance{creds.id_instance}/sendFileByUpload/{creds.api_token}"
+    data = {"chatId": chat_id, "fileName": filename}
+    if caption:
+        data["caption"] = caption
+    files = {"file": (filename, file_bytes, "application/pdf")}
     try:
-        payload = response.json()
-    except ValueError as exc:
-        raise GreenApiError("Green API вернул не-JSON") from exc
-
-    id_message = payload.get("idMessage") if isinstance(payload, dict) else None
-    if not id_message:
-        raise GreenApiError("Green API не вернул idMessage")
-    return GreenApiSendResult(id_message=str(id_message))
+        with httpx.Client(timeout=timeout) as client:
+            response = client.post(url, data=data, files=files)
+    except httpx.HTTPError as exc:
+        raise GreenApiError(f"Сеть Green API: {exc}") from exc
+    return _read_send_result(response)

@@ -26,6 +26,10 @@ class PaymentAlignResult(BaseModel):
     mandatory_records_updated: int
 
 
+class ReceiptSendResponse(BaseModel):
+    id_message: str | None = None
+
+
 class PaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

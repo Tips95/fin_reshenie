@@ -316,6 +316,9 @@ export default function ClientDetailPage() {
   const [paymentDateEdits, setPaymentDateEdits] = useState<Record<string, string>>({});
   const [paymentAmountEdits, setPaymentAmountEdits] = useState<Record<string, string>>({});
   const [savingPaymentDateId, setSavingPaymentDateId] = useState<string | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState<{ id: string; action: "download" | "whatsapp" } | null>(
+    null,
+  );
   const [deletingClient, setDeletingClient] = useState(false);
   const [activeTab, setActiveTab] = useState<ClientCardTab>("overview");
   const [tariffOpen, setTariffOpen] = useState(false);
@@ -585,6 +588,35 @@ export default function ClientDetailPage() {
       );
     } finally {
       setDeletingId(null);
+    }
+  }
+
+  async function handleDownloadReceipt(paymentId: string) {
+    setReceiptBusy({ id: paymentId, action: "download" });
+    try {
+      await paymentsApi.downloadReceipt(paymentId, `receipt_${paymentId.slice(0, 8)}.pdf`);
+    } catch (error) {
+      showToast(
+        error instanceof ApiRequestError ? error.message : "Не удалось скачать квитанцию",
+        "error",
+      );
+    } finally {
+      setReceiptBusy(null);
+    }
+  }
+
+  async function handleSendReceiptWhatsapp(paymentId: string) {
+    setReceiptBusy({ id: paymentId, action: "whatsapp" });
+    try {
+      await paymentsApi.sendReceiptWhatsapp(paymentId);
+      showToast("Квитанция отправлена в WhatsApp");
+    } catch (error) {
+      showToast(
+        error instanceof ApiRequestError ? error.message : "Не удалось отправить квитанцию",
+        "error",
+      );
+    } finally {
+      setReceiptBusy(null);
     }
   }
 
@@ -3840,6 +3872,32 @@ export default function ClientDetailPage() {
                         График:{" "}
                         {scheduleMonthLabel(schedule, payment.payment_schedule_id) ?? "—"}
                       </p>
+                      {isOwner && !payment.is_refund ? (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={receiptBusy?.id === payment.id}
+                            onClick={() => handleDownloadReceipt(payment.id)}
+                          >
+                            {receiptBusy?.id === payment.id && receiptBusy.action === "download"
+                              ? "Квитанция..."
+                              : "Скачать квитанцию"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={receiptBusy?.id === payment.id}
+                            onClick={() => handleSendReceiptWhatsapp(payment.id)}
+                          >
+                            {receiptBusy?.id === payment.id && receiptBusy.action === "whatsapp"
+                              ? "Отправка..."
+                              : "В WhatsApp"}
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                     {isOwner && (
                       <div className="history-item-actions">

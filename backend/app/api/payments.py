@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -8,14 +9,25 @@ from app.api.deps import get_current_active_user, require_owner
 from app.core.database import get_db
 from app.models.client import Client
 from app.models.enums import AuditAction, UserRole
+from app.models.organization import Organization
 from app.models.payment import Payment
 from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
-from app.schemas.payment import PaymentCreate, PaymentResponse, PaymentUpdate
+from app.schemas.payment import PaymentCreate, PaymentResponse, PaymentUpdate, ReceiptSendResponse
 from app.services.access import ensure_client_read_access, ensure_client_write_access
 from app.services.agent_ranking import sync_agent_ranking_for_client
 from app.services.audit import log_audit
+from app.services.green_api import GreenApiError, GreenApiNotConfiguredError, send_file_message
 from app.services.payment_sync import sync_client_payment_schedules
+from app.services.receipt_pdf import (
+    ReceiptData,
+    ReceiptNotAvailable,
+    build_receipt_pdf,
+    receipt_caption,
+    receipt_content_disposition,
+    receipt_data_from_payment,
+    receipt_filename,
+)
 
 router = APIRouter()
 
@@ -157,6 +169,74 @@ def update_payment(
     db.commit()
     db.refresh(payment)
     return payment
+
+
+def _live_payment(db: Session, payment_id: UUID) -> Payment:
+    payment = db.get(Payment, payment_id)
+    if payment is None or payment.is_deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Платёж не найден")
+    return payment
+
+
+def _receipt_bytes(payment: Payment, client: Client) -> tuple[bytes, ReceiptData]:
+    try:
+        data = receipt_data_from_payment(payment, client)
+        content = build_receipt_pdf(data)
+    except ReceiptNotAvailable as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Не удалось сформировать квитанцию",
+        ) from exc
+    return content, data
+
+
+@router.get("/{payment_id}/receipt")
+def download_payment_receipt(
+    payment_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    payment = _live_payment(db, payment_id)
+    client = ensure_client_read_access(db, current_user, payment.client_id)
+    content, data = _receipt_bytes(payment, client)
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": receipt_content_disposition(data)},
+    )
+
+
+@router.post("/{payment_id}/receipt/whatsapp", response_model=ReceiptSendResponse)
+def send_payment_receipt_whatsapp(
+    payment_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> ReceiptSendResponse:
+    payment = _live_payment(db, payment_id)
+    client = ensure_client_write_access(db, current_user, payment.client_id)
+    content, data = _receipt_bytes(payment, client)
+    organization = db.get(Organization, client.organization_id)
+    try:
+        result = send_file_message(
+            client.phone,
+            content,
+            receipt_filename(data),
+            caption=receipt_caption(data),
+            organization=organization,
+        )
+    except GreenApiNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WhatsApp не настроен. Укажите Green API в настройках организации.",
+        ) from exc
+    except GreenApiError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    return ReceiptSendResponse(id_message=result.id_message)
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse)

@@ -1008,6 +1008,10 @@ export const paymentsApi = {
   delete: (id: string) => apiFetch<void>(`/payments/${id}`, { method: "DELETE" }),
   update: (id: string, data: { payment_date?: string; amount?: string; comment?: string }) =>
     apiFetch<Payment>(`/payments/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+  downloadReceipt: (id: string, fallbackFilename = "receipt.pdf") =>
+    downloadFile(`/payments/${id}/receipt`, fallbackFilename),
+  sendReceiptWhatsapp: (id: string) =>
+    apiFetch<{ id_message: string | null }>(`/payments/${id}/receipt/whatsapp`, { method: "POST" }),
 };
 
 function buildExportQuery(params?: Record<string, string | boolean | undefined>): string {
