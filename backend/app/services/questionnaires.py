@@ -792,7 +792,7 @@ def confirm_visit(db: Session, user: User, questionnaire_id: UUID) -> ClientQues
 
 
 def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuestionnaire:
-    """Менеджер в офисе отмечает явку. Признак колл-центра ставится только здесь."""
+    """Менеджер в офисе отмечает явку — даже без договора. Признак колл-центра ставится только здесь."""
     if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -802,15 +802,16 @@ def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuesti
     _ensure_lead_open(item)
     if item.lead_status == LeadStatus.UNQUALIFIED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Лид закрыт")
-    if item.appointment_at is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="На приём не записан")
     if item.showed_at is not None:
-        return item
+        return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
     if user.role == UserRole.MANAGER and item.assigned_manager_id not in (None, user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Явку отмечает менеджер, к которому запись",
         )
+    # Пришёл без записи в системе — фиксируем сегодняшний визит.
+    if item.appointment_at is None:
+        item.appointment_at = local_today()
     item.showed_at = datetime.now(timezone.utc)
     if item.appointment_confirmed_at is not None or (item.no_show_count or 0) > 0:
         item.brought_by_id = item.followup_by_id

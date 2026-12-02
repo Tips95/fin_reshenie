@@ -986,6 +986,21 @@ class TestLeadPipeline:
         )
         assert lost.lead_status == LeadStatus.UNQUALIFIED
 
+    def test_manager_can_mark_showed_without_appointment_or_contract(self, db):
+        manager = _org_user(db, email="walkin-manager@test.local", full_name="Менеджер")
+        item = create_questionnaire(
+            db,
+            manager,
+            QuestionnaireCreate(full_name="Визит Без Записи", phone="+79280001234"),
+        )
+        assert item.appointment_at is None
+        assert item.client_id is None
+        marked = mark_showed(db, manager, item.id)
+        assert marked.showed_at is not None
+        assert marked.appointment_at == local_today()
+        assert marked.client_id is None
+        assert marked.lead_status != LeadStatus.CONVERTED
+
     def test_show_after_confirm_splits_manager_fee(self, db):
         from app.models.client import MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
         from app.services.manager_first_commissions import (

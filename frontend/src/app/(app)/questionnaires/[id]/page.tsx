@@ -49,6 +49,7 @@ export default function QuestionnaireDetailPage() {
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [creatingClient, setCreatingClient] = useState(false);
+  const [markingShowed, setMarkingShowed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [panelForm, setPanelForm] = useState<LeadActionKind>(null);
@@ -224,6 +225,25 @@ export default function QuestionnaireDetailPage() {
     }
   }
 
+  async function handleMarkShowed() {
+    if (!item || markingShowed) return;
+    setMarkingShowed(true);
+    try {
+      setItem(await questionnairesApi.markShowed(item.id));
+      setToast({
+        message: "Явка отмечена. Договор можно создать позже.",
+        tone: "success",
+      });
+    } catch (error) {
+      setToast({
+        message: error instanceof ApiRequestError ? error.message : "Не удалось отметить явку",
+        tone: "error",
+      });
+    } finally {
+      setMarkingShowed(false);
+    }
+  }
+
   async function handleDelete() {
     setDeleting(true);
     try {
@@ -316,7 +336,10 @@ export default function QuestionnaireDetailPage() {
         agentMode={agentMode}
         canDelete={user?.role === "owner"}
         canHandoff={!isCallOperator(user) && !agentMode}
+        canMarkShowed={!isCallOperator(user) && !agentMode}
         onRequestFollowup={() => void handleFollowup()}
+        onMarkShowed={() => void handleMarkShowed()}
+        markingShowed={markingShowed}
         deleting={deleting}
         creatingClient={creatingClient || saving}
         canOpenClient={canOpenClientCards(user)}

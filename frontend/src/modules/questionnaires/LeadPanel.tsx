@@ -61,7 +61,10 @@ export function LeadPanel({
     !item.showed_at &&
     !item.appointment_confirmed_at;
   const canShow =
-    (visitRole === "office" || visitRole === "owner") && openLead && Boolean(appointmentDay) && !item.showed_at;
+    (visitRole === "office" || visitRole === "owner") &&
+    item.lead_status !== "unqualified" &&
+    item.lead_status !== "converted" &&
+    !item.showed_at;
 
   async function runVisit(action: () => Promise<Questionnaire>) {
     setBusy(true);
@@ -144,9 +147,20 @@ export function LeadPanel({
         </Button>
       ) : null}
       {canShow ? (
-        <Button type="button" size="sm" disabled={busy} onClick={() => void runVisit(() => questionnairesApi.markShowed(item.id))}>
-          Пришёл
-        </Button>
+        <div className="space-y-1.5">
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            className="border-[#7bd500] bg-[#7bd500] text-white hover:opacity-90"
+            onClick={() => void runVisit(() => questionnairesApi.markShowed(item.id))}
+          >
+            {busy ? "…" : "Клиент пришёл в офис"}
+          </Button>
+          <p className="text-[11px] text-muted">
+            Отметьте явку даже если договор пока не заключали. Это не создаёт карточку клиента.
+          </p>
+        </div>
       ) : null}
       {missed ? (
         <div className="space-y-2">

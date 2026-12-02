@@ -31,9 +31,12 @@ export function LeadClientHeader({
   onOpenClient,
   onDelete,
   onRequestFollowup,
+  onMarkShowed,
+  markingShowed = false,
   canOpenClient,
   canCreateClient = true,
   canHandoff = false,
+  canMarkShowed = false,
   agentMode = false,
 }: {
   item: Questionnaire;
@@ -49,9 +52,12 @@ export function LeadClientHeader({
   onOpenClient: () => void;
   onDelete: () => void;
   onRequestFollowup?: () => void;
+  onMarkShowed?: () => void;
+  markingShowed?: boolean;
   canOpenClient: boolean;
   canCreateClient?: boolean;
   canHandoff?: boolean;
+  canMarkShowed?: boolean;
 }) {
   const title = item.full_name.trim() || formatPhoneDisplay(item.phone) || "Лид без имени";
   const phoneLabel = formatPhoneDisplay(item.phone);
@@ -89,6 +95,20 @@ export function LeadClientHeader({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canMarkShowed && !unqualified && !converted && !item.showed_at ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={markingShowed}
+              className="border-[#7bd500] bg-[#7bd500] text-white hover:opacity-90"
+              onClick={onMarkShowed}
+            >
+              {markingShowed ? "…" : "Клиент пришёл"}
+            </Button>
+          ) : null}
+          {item.showed_at && !converted ? (
+            <Badge tone="success">В офисе</Badge>
+          ) : null}
           {canHandoff && !unqualified && !item.showed_at ? (
             <Button
               type="button"
