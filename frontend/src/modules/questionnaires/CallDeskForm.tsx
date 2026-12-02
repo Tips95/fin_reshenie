@@ -260,11 +260,11 @@ export function CallDeskForm() {
 function PageIntro() {
   return (
     <div className="space-y-2">
-      <BackLink href="/questionnaires">К воронке</BackLink>
+      <BackLink href="/questionnaires">К дожиму</BackLink>
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-foreground">Звонок</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">Свой звонок</h1>
         <p className="mt-1 text-sm text-muted">
-          Номер, короткая ситуация и итог. Анкету по банкротству заполнит менеджер в офисе.
+          Обычно заявки идут через менеджера, а вам — вкладка «Дожим». Эту форму используйте редко: если сами взяли номер и сразу записываете итог.
         </p>
       </div>
     </div>

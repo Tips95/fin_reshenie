@@ -201,7 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         return { ...item, label: "Мои клиенты", shortLabel: "Клиенты" };
       }
       if (isCallOperator(user) && item.href === "/questionnaires") {
-        return { ...item, label: "Воронка", shortLabel: "Воронка" };
+        return { ...item, label: "Дожим", shortLabel: "Дожим" };
       }
       return item;
     });
