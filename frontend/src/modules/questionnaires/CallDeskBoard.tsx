@@ -15,13 +15,18 @@ import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/L
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
 import type { CallCenterPayouts, LeadManagerOption, Questionnaire, QuestionnaireBrief } from "@/lib/types";
 
-type TabId = "dozhim" | "missed" | "visit" | "pay";
+type TabId = "dozhim" | "mine" | "missed" | "visit" | "pay";
 
 const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   {
     id: "dozhim",
     label: "Дожим",
     hint: "Менеджер передал клиента — позвоните и пригласите в офис",
+  },
+  {
+    id: "mine",
+    label: "Мои",
+    hint: "Кого вы завели сами и передали менеджеру — остаются у вас, пока человек не пришёл",
   },
   {
     id: "missed",
@@ -85,6 +90,16 @@ function isOfficeToday(item: QuestionnaireBrief, today: string): boolean {
   );
 }
 
+function isMine(item: QuestionnaireBrief, userId: string | undefined, mode: "operator" | "owner"): boolean {
+  if (!isOpenLead(item) || item.showed_at) return false;
+  if (mode === "owner") {
+    // У руководителя — все лиды, которые колл-центр уже «забрал» на себя.
+    return Boolean(item.followup_by_id);
+  }
+  if (!userId) return false;
+  return item.created_by_id === userId || item.followup_by_id === userId;
+}
+
 function sortByCreated(rows: QuestionnaireBrief[]): QuestionnaireBrief[] {
   return [...rows].sort((left, right) => right.created_at.localeCompare(left.created_at));
 }
@@ -103,6 +118,7 @@ export function CallDeskBoard({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<TabId>("dozhim");
+  const [tabReady, setTabReady] = useState(false);
   const [payouts, setPayouts] = useState<CallCenterPayouts | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" | "info" } | null>(
@@ -145,6 +161,7 @@ export function CallDeskBoard({
 
   const queues = useMemo(() => {
     const dozhim = sortByCreated(items.filter(isDozhim));
+    const mine = sortByCreated(items.filter((item) => isMine(item, user?.id, mode)));
     const missed = sortByCreated(items.filter((item) => isMissed(item, today)));
     const confirm = sortByCreated(items.filter((item) => needsConfirm(item, today, tomorrow)));
     const officeToday = sortByCreated(items.filter((item) => isOfficeToday(item, today)));
@@ -152,18 +169,40 @@ export function CallDeskBoard({
       ...confirm,
       ...officeToday.filter((item) => !confirm.some((row) => row.id === item.id)),
     ]);
-    return { dozhim, missed, visit, confirm, officeToday };
-  }, [items, today, tomorrow]);
+    return { dozhim, mine, missed, visit, confirm, officeToday };
+  }, [items, today, tomorrow, user?.id, mode]);
+
+  useEffect(() => {
+    if (loading || tabReady) return;
+    const preferred: TabId[] = ["dozhim", "mine", "visit", "missed"];
+    const next = preferred.find((id) => {
+      if (id === "dozhim") return queues.dozhim.length > 0;
+      if (id === "mine") return queues.mine.length > 0;
+      if (id === "visit") return queues.visit.length > 0;
+      return queues.missed.length > 0;
+    });
+    if (next) setTab(next);
+    setTabReady(true);
+  }, [loading, tabReady, queues.dozhim.length, queues.mine.length, queues.visit.length, queues.missed.length]);
 
   const counts: Record<TabId, number> = {
     dozhim: queues.dozhim.length,
+    mine: queues.mine.length,
     missed: queues.missed.length,
     visit: queues.visit.length,
     pay: payouts?.items.length ?? 0,
   };
 
   const activeRows =
-    tab === "dozhim" ? queues.dozhim : tab === "missed" ? queues.missed : tab === "visit" ? queues.visit : [];
+    tab === "dozhim"
+      ? queues.dozhim
+      : tab === "mine"
+        ? queues.mine
+        : tab === "missed"
+          ? queues.missed
+          : tab === "visit"
+            ? queues.visit
+            : [];
 
   async function confirmComing(item: QuestionnaireBrief) {
     if (busyId) return;
@@ -285,9 +324,11 @@ export function CallDeskBoard({
             ? "По этому запросу в этой вкладке никого нет."
             : tab === "dozhim"
               ? "Пока нет дожима. Как только менеджер нажмёт «Дожим», клиент появится здесь."
-              : tab === "missed"
-                ? "Неявок нет — хорошо."
-                : "Нет записей на сегодня и завтра, которые нужно подтвердить."}
+              : tab === "mine"
+                ? "Пока нет ваших клиентов. Когда заведёте номер сами и передадите менеджеру — он останется здесь."
+                : tab === "missed"
+                  ? "Неявок нет — хорошо."
+                  : "Нет записей на сегодня и завтра, которые нужно подтвердить."}
         </EmptyState>
       ) : (
         <ul className="grid gap-3 lg:grid-cols-2">

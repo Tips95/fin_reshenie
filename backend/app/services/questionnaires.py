@@ -639,6 +639,8 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
         assets=empty_assets(),
         documents=empty_documents(),
     )
+    # Свой заведённый лид остаётся «её» для выплат и вкладки «Мои», даже после передачи менеджеру.
+    _remember_operator(item, user)
     db.add(item)
     db.flush()
     db.add(
@@ -1484,6 +1486,7 @@ def assign_questionnaire(
                 detail="Лид можно закрепить только за менеджером",
             )
         item.assigned_manager_id = manager.id
+    _remember_operator(item, user)
     if (
         item.assigned_manager_id is not None
         and item.assigned_manager_id != previous_manager_id

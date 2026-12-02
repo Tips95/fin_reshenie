@@ -857,6 +857,8 @@ class TestLeadPipeline:
             db, operator, item.id, QuestionnaireAssignRequest(manager_id=manager.id)
         )
         assert item.assigned_manager_id == manager.id
+        assert item.followup_by_id == operator.id
+        assert item.id in {row.id for row in list_questionnaires(db, operator)}
         assigned = list_notifications(db, manager)
         assert [note.kind for note in assigned.items] == ["lead_assigned"]
 
@@ -944,8 +946,10 @@ class TestLeadPipeline:
         assert item.notes.startswith("Кредиты")
         assert item.appointment_at == local_today()
         assert item.assigned_manager_id == manager.id
+        assert item.followup_by_id == operator.id
         assert item.call_attempts == 1
         assert item.debts  # пустые строки анкеты остаются, колл-центр их не заполняет
+        assert item.id in {row.id for row in list_questionnaires(db, operator)}
 
         item = update_desk_lead(
             db,
