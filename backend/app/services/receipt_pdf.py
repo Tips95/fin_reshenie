@@ -138,7 +138,8 @@ def receipt_caption(data: ReceiptData) -> str:
     return (
         f"Квитанция {receipt_number(data.payment_id, data.payment_date)} "
         f"на {format_receipt_money(data.amount)} от {format_receipt_date(data.payment_date)}. "
-        f"ИП {SELLER_NAME}."
+        f"ИП {SELLER_NAME}. "
+        f"По всем вопросам обращаться по номеру {CONTACT_PHONE}."
     )
 
 

@@ -17,6 +17,7 @@ from app.services.receipt_pdf import (
     ReceiptScheduleRow,
     build_receipt_pdf,
     payment_basis,
+    receipt_caption,
     receipt_data_from_payment,
     receipt_number,
     schedule_left,
@@ -55,6 +56,7 @@ def test_receipt_pdf_uses_confirmed_inn_and_schedule_month():
 
     assert SELLER_INN == "201602728482"
     assert CONTACT_PHONE == "+7 928 644-45-75"
+    assert CONTACT_PHONE in receipt_caption(data)
     assert receipt_number(PAYMENT_ID, date(2026, 12, 2)) == "КВ-20261202-111111"
     assert (
         payment_basis(data)
