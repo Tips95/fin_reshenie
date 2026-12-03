@@ -25,8 +25,6 @@ import {
   isContractStaffRole,
 } from "@/lib/organization-features";
 import { useAuth, getAuthErrorMessage } from "@/modules/auth/AuthProvider";
-import { ClientQuickModal } from "@/modules/clients/ClientQuickModal";
-
 type SortField = ClientListSortField;
 type SortDir = "asc" | "desc";
 
@@ -151,7 +149,12 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
   const [exportError, setExportError] = useState<string | null>(null);
   const [savingField, setSavingField] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [openClientId, setOpenClientId] = useState<string | null>(null);
+  const openClient = useCallback(
+    (clientId: string) => {
+      router.push(clientDetailHref(clientId, listReturnUrl));
+    },
+    [listReturnUrl, router],
+  );
   const [form, setForm] = useState({
     full_name: "",
     phone: PHONE_PREFIX,
@@ -509,13 +512,6 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
       {toast && (
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       )}
-      {openClientId ? (
-        <ClientQuickModal
-          id={openClientId}
-          returnHref={listReturnUrl}
-          onClose={() => setOpenClientId(null)}
-        />
-      ) : null}
       <div className="flex flex-wrap gap-2">
         <Link
           href="/clients/collection"
@@ -859,9 +855,8 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                       "mobile-client-card cursor-pointer",
                       isOverdue && "mobile-client-card-overdue",
                     )}
-                    onClick={() => setOpenClientId(client.id)}
-                    onDoubleClick={() => setOpenClientId(client.id)}
-                    title="Нажмите, чтобы открыть"
+                    onClick={() => openClient(client.id)}
+                    title="Открыть карточку"
                   >
                     <div className="block">
                       <div className="flex items-start justify-between gap-2">
@@ -1026,8 +1021,12 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                   <tr
                     key={client.id}
                     className={isOverdue ? "is-overdue cursor-pointer" : "cursor-pointer"}
-                    onDoubleClick={() => setOpenClientId(client.id)}
-                    title="Двойной клик — быстрый просмотр"
+                    onClick={(event) => {
+                      const target = event.target as HTMLElement;
+                      if (target.closest("input, button, select, textarea, a, label")) return;
+                      openClient(client.id);
+                    }}
+                    title="Открыть карточку"
                   >
                     <td>
                       <button
@@ -1035,7 +1034,10 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                         className={`link-brand text-left ${
                           isOverdue ? "text-status-danger-text hover:text-status-danger-solid" : ""
                         }`}
-                        onClick={() => setOpenClientId(client.id)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openClient(client.id);
+                        }}
                       >
                         {formatShortName(client.full_name)}
                       </button>

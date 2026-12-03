@@ -309,6 +309,14 @@ def clients_overdue_map(
     for client_id, schedule in rows:
         schedules_by_client[client_id].append(schedule)
 
+    from app.services.schedule_management import carry_small_schedule_remainders
+
+    carry_small_schedule_remainders(
+        db,
+        [item for group in schedules_by_client.values() for item in group],
+        persist=True,
+    )
+
     return {
         client_id: (
             False

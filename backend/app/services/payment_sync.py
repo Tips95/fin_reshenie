@@ -134,6 +134,10 @@ def sync_client_payment_schedules(db: Session, client_id: UUID) -> None:
             start_schedule_id=start_schedule_id,
         )
 
+    from app.services.schedule_management import carry_small_schedule_remainders
+
+    carry_small_schedule_remainders(db, schedules)
+
 
 def sync_schedule_from_payments(db: Session, schedule: PaymentSchedule) -> None:
     client_id = schedule.installment_plan.client_id

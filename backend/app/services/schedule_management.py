@@ -12,6 +12,83 @@ from app.models.payment_schedule import PaymentSchedule
 from app.services.schedule_dates import next_schedule_due_date
 
 
+# Недоплата в несколько тысяч не должна становиться просрочкой.
+# Пример: план 25 000, оплачено 20 000 или 23 000 — остаток уходит в конец графика.
+SMALL_REMAINDER_LIMIT = Decimal("5000.00")
+
+
+def carry_small_schedule_remainders(
+    db: Session,
+    schedules: list[PaymentSchedule],
+    *,
+    persist: bool = False,
+) -> bool:
+    """Закрывает почти оплаченный месяц и переносит остаток до 5 000 ₽ в конец графика."""
+    grouped: dict[UUID, list[PaymentSchedule]] = {}
+    for item in schedules:
+        plan_id = getattr(item, "installment_plan_id", None)
+        if plan_id is None:
+            continue
+        grouped.setdefault(plan_id, []).append(item)
+
+    changed = False
+    for plan_schedules in grouped.values():
+        if _carry_plan_remainders(db, plan_schedules):
+            changed = True
+            plan = db.get(InstallmentPlan, plan_schedules[0].installment_plan_id)
+            if plan is not None:
+                _sync_plan_totals(db, plan)
+
+    if changed:
+        db.flush()
+        if persist:
+            db.commit()
+    return changed
+
+
+def _carry_plan_remainders(db: Session, schedules: list[PaymentSchedule]) -> bool:
+    changed = False
+    for _ in range(30):
+        schedules.sort(key=lambda row: row.month_number)
+        moved = False
+        for schedule in schedules:
+            remainder = schedule.planned_amount - schedule.paid_amount
+            if (
+                schedule.paid_amount <= Decimal("0.00")
+                or remainder <= Decimal("0.00")
+                or remainder > SMALL_REMAINDER_LIMIT
+            ):
+                continue
+
+            schedule.planned_amount = schedule.paid_amount
+            if schedule.paid_date is None:
+                schedule.paid_date = date.today()
+            schedule.status = PaymentScheduleStatus.PAID
+
+            last = schedules[-1]
+            if last is schedule:
+                new_month = PaymentSchedule(
+                    installment_plan_id=schedule.installment_plan_id,
+                    month_number=schedule.month_number + 1,
+                    due_date=next_schedule_due_date(schedule.due_date),
+                    planned_amount=remainder,
+                    paid_amount=Decimal("0.00"),
+                    status=PaymentScheduleStatus.PENDING,
+                )
+                db.add(new_month)
+                schedules.append(new_month)
+            else:
+                last.planned_amount += remainder
+                _refresh_schedule_status(last)
+
+            changed = True
+            moved = True
+            break
+        if not moved:
+            break
+    return changed
+
+
 def _refresh_schedule_status(schedule: PaymentSchedule) -> None:
     if schedule.paid_amount >= schedule.planned_amount and schedule.planned_amount > Decimal("0.00"):
         schedule.status = PaymentScheduleStatus.PAID

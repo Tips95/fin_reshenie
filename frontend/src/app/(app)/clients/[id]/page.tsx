@@ -321,6 +321,13 @@ export default function ClientDetailPage() {
   );
   const [deletingClient, setDeletingClient] = useState(false);
   const [activeTab, setActiveTab] = useState<ClientCardTab>("overview");
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab === "overview" || tab === "payments" || tab === "documents" || tab === "journal") {
+      setActiveTab(tab);
+      if (tab === "payments") setScheduleOpen(true);
+    }
+  }, []);
   const [tariffOpen, setTariffOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [claimModalOpen, setClaimModalOpen] = useState(false);
@@ -1392,7 +1399,8 @@ export default function ClientDetailPage() {
       }
 
       const needsContractUpdate =
-        contractDirty || (scheduleDirty && Math.round(targetContract) !== Math.round(draftPlanned));
+        canEditContractTotal &&
+        (contractDirty || (scheduleDirty && Math.round(targetContract) !== Math.round(draftPlanned)));
       if (needsContractUpdate) {
         await installmentApi.update(client.id, client.installment_plan.id, {
           total_amount: targetContract.toFixed(2),
@@ -3053,7 +3061,7 @@ export default function ClientDetailPage() {
                   ? isManualInstallment
                     ? "Задайте сумму договора и месяцы — сохранение выровняет расхождения автоматически"
                     : "1-й месяц = дата договора, дальше по месяцам. Сумму договора можно менять прямо здесь"
-                  : "Можно менять суммы и даты месяцев — изменения пишутся в журнал"
+                  : "Можно править суммы, даты и месяцы. Оплаты вносит руководитель, изменения пишутся в журнал"
                 : "Раскройте, чтобы посмотреть помесячный график"
             }
             badge={

@@ -11,7 +11,15 @@ from app.services.schedule_dates import is_schedule_overdue
 
 def refresh_overdue_statuses(db: Session, installment_plan_id) -> None:
     """Помечает просроченными неоплаченные платежи после окна оплаты (25 — конец месяца)."""
+    from app.services.schedule_management import carry_small_schedule_remainders
+
     today = date.today()
+    plan_schedules = list(
+        db.scalars(
+            select(PaymentSchedule).where(PaymentSchedule.installment_plan_id == installment_plan_id)
+        )
+    )
+    carry_small_schedule_remainders(db, plan_schedules)
     schedules = list(
         db.scalars(
             select(PaymentSchedule).where(

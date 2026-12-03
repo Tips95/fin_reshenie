@@ -124,6 +124,14 @@ def clients_overdue_summaries(
     for client_id, schedule in rows:
         schedules_by_client.setdefault(client_id, []).append(schedule)
 
+    from app.services.schedule_management import carry_small_schedule_remainders
+
+    carry_small_schedule_remainders(
+        db,
+        [item for group in schedules_by_client.values() for item in group],
+        persist=True,
+    )
+
     summaries: dict[UUID, dict] = {}
     for client_id, schedules in schedules_by_client.items():
         if client_id in inactive_ids:

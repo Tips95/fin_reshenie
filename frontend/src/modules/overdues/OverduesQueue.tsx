@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 
 import { Badge, Button, DatePicker, FormField, Input, LoadingState, PageHeader } from "@/components/ui";
 import { ApiRequestError, overduesApi, scheduleApi } from "@/lib/api-client";
@@ -14,7 +15,7 @@ import {
   todayIsoDate,
 } from "@/lib/format";
 import type { CollectionCallResult, OverdueQueueItem } from "@/lib/types";
-import { ClientQuickModal } from "@/modules/clients/ClientQuickModal";
+import { clientDetailHref } from "@/lib/client-list-filters";
 
 const CALL_RESULTS: CollectionCallResult[] = [
   "reached",
@@ -54,6 +55,7 @@ function matchesQuery(item: OverdueQueueItem, query: string): boolean {
 }
 
 export function OverduesQueue() {
+  const router = useRouter();
   const [items, setItems] = useState<OverdueQueueItem[]>([]);
   const [totalOverdueAmount, setTotalOverdueAmount] = useState("0");
   const [loading, setLoading] = useState(true);
@@ -64,7 +66,6 @@ export function OverduesQueue() {
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [query, setQuery] = useState("");
-  const [openClientId, setOpenClientId] = useState<string | null>(null);
   const today = todayIsoDate();
 
   const load = useCallback(async () => {
@@ -167,15 +168,6 @@ export function OverduesQueue() {
       />
 
       {error ? <p className="alert-danger">{error}</p> : null}
-      {openClientId ? (
-        <ClientQuickModal
-          id={openClientId}
-          returnHref="/overdues"
-          tab="payments"
-          onClose={() => setOpenClientId(null)}
-        />
-      ) : null}
-
       {items.length === 0 ? (
         <p className="alert-success">Просроченных платежей нет.</p>
       ) : (
@@ -237,7 +229,11 @@ export function OverduesQueue() {
                           <button
                             type="button"
                             className="text-[15px] font-semibold text-foreground hover:text-brand-700"
-                            onClick={() => setOpenClientId(item.client_id)}
+                            onClick={() =>
+                              router.push(
+                                `${clientDetailHref(item.client_id, "/overdues")}&tab=payments`,
+                              )
+                            }
                           >
                             {formatShortName(item.full_name)}
                           </button>
