@@ -28,6 +28,7 @@ SELLER_BANK_INN = "7710140679"
 SELLER_BIK = "044525974"
 SELLER_CORR_ACCOUNT = "30101810145250000974"
 SELLER_BANK_ADDRESS = "127287, г. Москва, ул. Хуторская 2-я, д. 38А, стр. 26"
+CONTACT_PHONE = "+7 928 644-45-75"
 
 MONTHS_RU = (
     "января",
@@ -50,6 +51,19 @@ class ReceiptNotAvailable(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class ReceiptScheduleRow:
+    month_number: int
+    due_date: date
+    planned: Decimal
+    paid: Decimal
+
+    @property
+    def left(self) -> Decimal:
+        remainder = self.planned - self.paid
+        return remainder if remainder > 0 else Decimal("0.00")
+
+
+@dataclass(frozen=True, slots=True)
 class ReceiptData:
     payment_id: UUID
     amount: Decimal
@@ -60,6 +74,19 @@ class ReceiptData:
     contract_date: date | None
     schedule_month: int | None
     schedule_due_date: date | None
+    schedule_rows: tuple[ReceiptScheduleRow, ...] = ()
+
+
+def schedule_paid(rows: tuple[ReceiptScheduleRow, ...]) -> Decimal:
+    return sum((row.paid for row in rows), Decimal("0.00"))
+
+
+def schedule_left(rows: tuple[ReceiptScheduleRow, ...]) -> Decimal:
+    return sum((row.left for row in rows), Decimal("0.00"))
+
+
+def schedule_planned(rows: tuple[ReceiptScheduleRow, ...]) -> Decimal:
+    return sum((row.planned for row in rows), Decimal("0.00"))
 
 
 def receipt_number(payment_id: UUID, payment_date: date) -> str:
@@ -115,6 +142,35 @@ def receipt_caption(data: ReceiptData) -> str:
     )
 
 
+def _latest_plan(client):
+    plans = list(getattr(client, "installment_plans", None) or [])
+    if not plans:
+        return None
+    dated = [plan for plan in plans if getattr(plan, "created_at", None) is not None]
+    if dated:
+        return max(dated, key=lambda plan: plan.created_at)
+    return plans[-1]
+
+
+def _schedule_rows(client) -> tuple[ReceiptScheduleRow, ...]:
+    plan = _latest_plan(client)
+    if plan is None:
+        return ()
+    rows: list[ReceiptScheduleRow] = []
+    for item in list(getattr(plan, "payment_schedules", None) or []):
+        due = getattr(item, "deferred_until", None) or item.due_date
+        rows.append(
+            ReceiptScheduleRow(
+                month_number=int(item.month_number),
+                due_date=due,
+                planned=Decimal(item.planned_amount),
+                paid=Decimal(item.paid_amount),
+            )
+        )
+    rows.sort(key=lambda row: row.month_number)
+    return tuple(rows)
+
+
 def receipt_data_from_payment(payment, client) -> ReceiptData:
     if payment.is_deleted or payment.is_refund:
         raise ReceiptNotAvailable("Квитанция формируется только по поступившему платежу")
@@ -130,6 +186,7 @@ def receipt_data_from_payment(payment, client) -> ReceiptData:
         contract_date=client.contract_date,
         schedule_month=None if schedule is None else schedule.month_number,
         schedule_due_date=None if schedule is None else schedule.due_date,
+        schedule_rows=_schedule_rows(client),
     )
 
 
@@ -141,29 +198,153 @@ class ReceiptPDF(FPDF):
         self.add_font("DejaVu", "", str(FONT_REGULAR))
         self.add_font("DejaVu", "B", str(FONT_BOLD))
         self.set_auto_page_break(auto=False)
-        self.set_margins(18, 18, 18)
+        self.set_margins(14, 12, 14)
 
 
 def _section(pdf: ReceiptPDF, title: str) -> None:
-    pdf.ln(3)
+    pdf.ln(1.4)
     pdf.set_x(pdf.l_margin)
     pdf.set_fill_color(232, 239, 247)
     pdf.set_text_color(20, 42, 74)
-    pdf.set_font("DejaVu", "B", 11)
-    pdf.cell(pdf.epw, 7, f"  {title}", fill=True, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("DejaVu", "B", 9)
+    pdf.cell(pdf.epw, 5, f"  {title}", fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.set_text_color(0, 0, 0)
-    pdf.ln(2)
+    pdf.ln(0.6)
 
 
 def _line(pdf: ReceiptPDF, label: str, value: str) -> None:
     pdf.set_x(pdf.l_margin)
-    pdf.set_font("DejaVu", "B", 10)
+    pdf.set_font("DejaVu", "B", 8)
     label_text = f"{label}: "
-    label_width = pdf.get_string_width(label_text) + 1
-    pdf.cell(label_width, 5.6, label_text)
-    pdf.set_font("DejaVu", "", 10)
-    pdf.multi_cell(pdf.epw - label_width, 5.6, value)
-    pdf.ln(0.6)
+    label_width = pdf.get_string_width(label_text) + 0.8
+    pdf.cell(label_width, 4.1, label_text)
+    pdf.set_font("DejaVu", "", 8)
+    pdf.multi_cell(pdf.epw - label_width, 4.1, value, new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(0.15)
+
+
+def _money_short(amount: Decimal) -> str:
+    quantized = amount.quantize(Decimal("0.01"))
+    if quantized == quantized.to_integral():
+        return f"{int(quantized):,}".replace(",", " ")
+    rubles = int(quantized)
+    kopecks = int(round((quantized - rubles) * 100))
+    return f"{rubles:,}".replace(",", " ") + f",{kopecks:02d}"
+
+
+def _table_row(
+    pdf: ReceiptPDF,
+    x: float,
+    y: float,
+    widths: list[float],
+    values: list[str],
+    aligns: list[str],
+    height: float,
+    *,
+    fill: bool,
+    bold: bool,
+) -> float:
+    pdf.set_font("DejaVu", "B" if bold else "", 7.5)
+    cursor = x
+    for width, value, align in zip(widths, values, aligns):
+        pdf.set_xy(cursor, y)
+        pdf.cell(width, height, value, align=align, fill=fill, new_x="RIGHT", new_y="TOP")
+        cursor += width
+    return y + height
+
+
+def _schedule_column(
+    pdf: ReceiptPDF,
+    rows: tuple[ReceiptScheduleRow, ...],
+    *,
+    x: float,
+    y: float,
+    width: float,
+    highlight_month: int | None,
+) -> float:
+    weights = [8, 20, 24, 24, 24]
+    scale = width / sum(weights)
+    widths = [item * scale for item in weights]
+    headers = ["№", "Срок", "План", "Оплачено", "Остаток"]
+    aligns = ["C", "L", "R", "R", "R"]
+    height = 4.15
+    pdf.set_fill_color(20, 42, 74)
+    pdf.set_text_color(255, 255, 255)
+    y = _table_row(pdf, x, y, widths, headers, aligns, height, fill=True, bold=True)
+    pdf.set_text_color(0, 0, 0)
+    for index, row in enumerate(rows):
+        current = highlight_month is not None and row.month_number == highlight_month
+        if current:
+            pdf.set_fill_color(214, 232, 214)
+        elif index % 2 == 0:
+            pdf.set_fill_color(245, 248, 252)
+        else:
+            pdf.set_fill_color(255, 255, 255)
+        values = [
+            str(row.month_number),
+            row.due_date.strftime("%d.%m.%Y"),
+            _money_short(row.planned),
+            _money_short(row.paid),
+            _money_short(row.left),
+        ]
+        y = _table_row(pdf, x, y, widths, values, aligns, height, fill=True, bold=current)
+    return y
+
+
+def _draw_schedule(pdf: ReceiptPDF, data: ReceiptData) -> None:
+    _section(pdf, "График платежей")
+    rows = data.schedule_rows
+    if not rows:
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("DejaVu", "", 8)
+        pdf.cell(pdf.epw, 4.2, "График по договору не задан", new_x="LMARGIN", new_y="NEXT")
+        return
+
+    start_y = pdf.get_y()
+    if len(rows) > 10:
+        gap = 3
+        column_width = (pdf.epw - gap) / 2
+        midpoint = (len(rows) + 1) // 2
+        left_end = _schedule_column(
+            pdf,
+            rows[:midpoint],
+            x=pdf.l_margin,
+            y=start_y,
+            width=column_width,
+            highlight_month=data.schedule_month,
+        )
+        right_end = _schedule_column(
+            pdf,
+            rows[midpoint:],
+            x=pdf.l_margin + column_width + gap,
+            y=start_y,
+            width=column_width,
+            highlight_month=data.schedule_month,
+        )
+        pdf.set_y(max(left_end, right_end) + 1.2)
+    else:
+        end_y = _schedule_column(
+            pdf,
+            rows,
+            x=pdf.l_margin,
+            y=start_y,
+            width=pdf.epw,
+            highlight_month=data.schedule_month,
+        )
+        pdf.set_y(end_y + 1.2)
+
+    pdf.set_x(pdf.l_margin)
+    pdf.set_font("DejaVu", "B", 9)
+    pdf.cell(
+        pdf.epw,
+        5,
+        "Оплачено: "
+        f"{format_receipt_money(schedule_paid(rows))}"
+        "     Осталось: "
+        f"{format_receipt_money(schedule_left(rows))}",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
 
 
 def build_receipt_pdf(data: ReceiptData) -> bytes:
@@ -176,25 +357,31 @@ def build_receipt_pdf(data: ReceiptData) -> bytes:
     pdf.set_author(f"ИП {SELLER_NAME}")
 
     pdf.set_draw_color(20, 42, 74)
-    pdf.set_line_width(0.5)
-    pdf.rect(12, 12, pdf.w - 24, pdf.h - 24)
+    pdf.set_line_width(0.4)
+    pdf.rect(8, 8, pdf.w - 16, pdf.h - 16)
 
-    pdf.set_font("DejaVu", "B", 18)
+    pdf.set_font("DejaVu", "B", 16)
     pdf.set_text_color(20, 42, 74)
-    pdf.cell(0, 9, "КВИТАНЦИЯ", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("DejaVu", "", 11)
-    pdf.cell(0, 6, "о получении денежных средств", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(1)
-    pdf.set_font("DejaVu", "", 10)
+    pdf.cell(0, 7, "КВИТАНЦИЯ", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("DejaVu", "", 9)
+    pdf.cell(0, 4.5, "о получении денежных средств", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("DejaVu", "", 8)
     pdf.set_text_color(0, 0, 0)
     number = receipt_number(data.payment_id, data.payment_date)
-    pdf.cell(pdf.epw / 2, 6, f"№ {number}")
-    pdf.cell(pdf.epw / 2, 6, format_receipt_date(data.payment_date), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(pdf.epw / 2, 4.5, f"№ {number}")
+    pdf.cell(
+        pdf.epw / 2,
+        4.5,
+        format_receipt_date(data.payment_date),
+        align="R",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     pdf.set_draw_color(20, 42, 74)
     pdf.set_line_width(0.3)
-    y = pdf.get_y() + 1
+    y = pdf.get_y() + 0.6
     pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
-    pdf.ln(3)
+    pdf.ln(1.2)
 
     _section(pdf, "Получатель")
     _line(pdf, "Исполнитель", f"Индивидуальный предприниматель {SELLER_NAME}")
@@ -216,25 +403,39 @@ def build_receipt_pdf(data: ReceiptData) -> bytes:
     _section(pdf, "Платёж")
     _line(pdf, "Основание", payment_basis(data))
     if data.comment:
-        _line(pdf, "Комментарий", data.comment[:300])
-    pdf.ln(1)
+        _line(pdf, "Комментарий", data.comment[:120])
     pdf.set_x(pdf.l_margin)
-    pdf.set_font("DejaVu", "B", 12)
-    pdf.cell(pdf.epw, 7, f"Сумма: {format_receipt_money(data.amount)}", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("DejaVu", "", 10)
-    pdf.set_x(pdf.l_margin)
-    pdf.multi_cell(pdf.epw, 5.6, amount_in_words(data.amount))
-
-    stamp_y = pdf.get_y() + 4
-    pdf.image(str(STAMP_PATH), x=pdf.l_margin, y=stamp_y, w=56)
-
-    pdf.set_y(-24)
+    pdf.set_font("DejaVu", "B", 10)
+    pdf.cell(pdf.epw, 5, f"Сумма: {format_receipt_money(data.amount)}", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("DejaVu", "", 8)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(pdf.epw, 4, amount_in_words(data.amount), new_x="LMARGIN", new_y="NEXT")
+
+    _draw_schedule(pdf, data)
+
+    footer_top = pdf.h - 24
+    stamp_y = pdf.get_y() + 1.5
+    stamp_size = min(46, footer_top - stamp_y - 1)
+    if stamp_size >= 28:
+        pdf.image(str(STAMP_PATH), x=pdf.l_margin, y=stamp_y, w=stamp_size)
+
+    pdf.set_y(-22)
+    pdf.set_font("DejaVu", "", 8)
+    pdf.set_text_color(20, 42, 74)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(
+        pdf.epw,
+        3.6,
+        f"По всем вопросам обращайтесь по номеру {CONTACT_PHONE}.",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_font("DejaVu", "", 7)
     pdf.set_text_color(80, 80, 80)
     pdf.set_x(pdf.l_margin)
     pdf.multi_cell(
         pdf.epw,
-        4,
+        3.4,
         "Документ подтверждает получение денежных средств индивидуальным предпринимателем "
         "и не является фискальным кассовым чеком.",
     )

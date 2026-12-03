@@ -3,18 +3,24 @@ from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
+import re
+
 import pytest
 
 from app.services.green_api import GreenApiCredentials, send_file_message
 from app.services.money_words import amount_in_words
 from app.services.receipt_pdf import (
+    CONTACT_PHONE,
     SELLER_INN,
     ReceiptData,
     ReceiptNotAvailable,
+    ReceiptScheduleRow,
     build_receipt_pdf,
     payment_basis,
     receipt_data_from_payment,
     receipt_number,
+    schedule_left,
+    schedule_paid,
 )
 
 PAYMENT_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -48,6 +54,7 @@ def test_receipt_pdf_uses_confirmed_inn_and_schedule_month():
     )
 
     assert SELLER_INN == "201602728482"
+    assert CONTACT_PHONE == "+7 928 644-45-75"
     assert receipt_number(PAYMENT_ID, date(2026, 12, 2)) == "КВ-20261202-111111"
     assert (
         payment_basis(data)
@@ -57,6 +64,89 @@ def test_receipt_pdf_uses_confirmed_inn_and_schedule_month():
     content = build_receipt_pdf(data)
     assert content.startswith(b"%PDF")
     assert len(content) > 10_000
+
+
+def _page_count(content: bytes) -> int:
+    return len(re.findall(rb"/Type\s*/Page(?!s)", content))
+
+
+def test_ten_month_schedule_stays_on_one_page_and_sums_remainder():
+    rows = tuple(
+        ReceiptScheduleRow(
+            month_number=month,
+            due_date=date(2026, month, 1),
+            planned=Decimal("20000.00"),
+            paid=Decimal("20000.00") if month < 3 else Decimal("0.00"),
+        )
+        for month in range(1, 11)
+    )
+    assert schedule_paid(rows) == Decimal("40000.00")
+    assert schedule_left(rows) == Decimal("160000.00")
+
+    data = ReceiptData(
+        payment_id=PAYMENT_ID,
+        amount=Decimal("20000.00"),
+        payment_date=date(2026, 2, 5),
+        comment="Оплата за февраль",
+        payer_name="Магомедов Адам Ахмедович",
+        payer_phone="+7 928 555-10-20",
+        contract_date=date(2026, 1, 10),
+        schedule_month=2,
+        schedule_due_date=date(2026, 2, 1),
+        schedule_rows=rows,
+    )
+    content = build_receipt_pdf(data)
+    assert content.startswith(b"%PDF")
+    assert _page_count(content) == 1
+
+
+def test_receipt_uses_latest_plan_and_deferred_due_date():
+    old_plan = SimpleNamespace(
+        created_at=date(2024, 1, 1),
+        payment_schedules=[
+            SimpleNamespace(
+                month_number=1,
+                due_date=date(2024, 1, 10),
+                deferred_until=None,
+                planned_amount=Decimal("1.00"),
+                paid_amount=Decimal("1.00"),
+            )
+        ],
+    )
+    current_plan = SimpleNamespace(
+        created_at=date(2026, 1, 1),
+        payment_schedules=[
+            SimpleNamespace(
+                month_number=1,
+                due_date=date(2026, 1, 10),
+                deferred_until=date(2026, 2, 15),
+                planned_amount=Decimal("35000.00"),
+                paid_amount=Decimal("10000.00"),
+            )
+        ],
+    )
+    payment = SimpleNamespace(
+        is_deleted=False,
+        is_refund=False,
+        payment_schedule=None,
+        id=PAYMENT_ID,
+        amount=Decimal("10000.00"),
+        payment_date=date(2026, 1, 20),
+        comment=None,
+    )
+    client = SimpleNamespace(
+        full_name="Иванов Иван",
+        phone="+7 900 000-00-00",
+        contract_date=date(2026, 1, 10),
+        installment_plans=[old_plan, current_plan],
+    )
+
+    data = receipt_data_from_payment(payment, client)
+
+    assert len(data.schedule_rows) == 1
+    assert data.schedule_rows[0].due_date == date(2026, 2, 15)
+    assert data.schedule_rows[0].paid == Decimal("10000.00")
+    assert data.schedule_rows[0].left == Decimal("25000.00")
 
 
 def test_refund_has_no_receipt():
