@@ -187,8 +187,14 @@ def convert_client_to_bankruptcy(
             detail="У клиента уже есть график рассрочки",
         )
 
+    if contract_date is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Укажите дату первого платежа — она станет датой договора",
+        )
+
     client.debt_amount = debt_amount
-    client.contract_date = contract_date or date.today()
+    client.contract_date = contract_date
     client.engagement_stage = EngagementStage.BANKRUPTCY
     client.procedure_stage = ProcedureStage.CONTRACT_SIGNED
 

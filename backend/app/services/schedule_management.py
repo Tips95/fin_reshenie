@@ -89,6 +89,24 @@ def _carry_plan_remainders(db: Session, schedules: list[PaymentSchedule]) -> boo
     return changed
 
 
+def _shift_following_due_dates(db: Session, schedule: PaymentSchedule) -> None:
+    """Следующие месяцы идут от изменённой даты: каждый следующий — 30-е очередного месяца."""
+    following = list(
+        db.scalars(
+            select(PaymentSchedule)
+            .where(
+                PaymentSchedule.installment_plan_id == schedule.installment_plan_id,
+                PaymentSchedule.month_number > schedule.month_number,
+            )
+            .order_by(PaymentSchedule.month_number)
+        )
+    )
+    previous = schedule.due_date
+    for item in following:
+        previous = next_schedule_due_date(previous)
+        item.due_date = previous
+
+
 def _refresh_schedule_status(schedule: PaymentSchedule) -> None:
     if schedule.paid_amount >= schedule.planned_amount and schedule.planned_amount > Decimal("0.00"):
         schedule.status = PaymentScheduleStatus.PAID
@@ -197,8 +215,13 @@ def update_schedule_item(
             )
         schedule.planned_amount = planned_amount
 
-    if due_date is not None:
+    if due_date is not None and due_date != schedule.due_date:
         schedule.due_date = due_date
+        _shift_following_due_dates(db, schedule)
+        if schedule.month_number == 1:
+            plan = schedule.installment_plan
+            plan.start_date = due_date
+            plan.client.contract_date = due_date
 
     _refresh_schedule_status(schedule)
     _sync_plan_totals(db, schedule.installment_plan)

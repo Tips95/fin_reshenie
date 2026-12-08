@@ -222,6 +222,29 @@ class TestDocumentCollection:
         except Exception as exc:
             assert exc.status_code == 422
 
+    def test_convert_requires_first_payment_date(self):
+        client = make_client()
+        db = MagicMock()
+        db.scalar.side_effect = [
+            SimpleNamespace(status=DocumentCollectionStatus.PAID, paid_date=date(2026, 7, 10)),
+            None,
+        ]
+
+        try:
+            convert_client_to_bankruptcy(
+                db,
+                client,
+                debt_amount=Decimal("350000.00"),
+                contract_date=None,
+            )
+            assert False, "expected HTTPException"
+        except Exception as exc:
+            assert exc.status_code == 422
+            assert "первого платежа" in exc.detail
+
+        assert client.contract_date == date(2026, 7, 1)
+        assert client.engagement_stage == EngagementStage.DOCUMENT_COLLECTION
+
     def test_convert_requires_paid_collection(self):
         client = make_client()
         db = MagicMock()

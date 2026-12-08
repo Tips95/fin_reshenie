@@ -86,3 +86,92 @@ class TestOverdueRules:
     def test_waived_overdue_is_not_overdue(self):
         schedule = make_schedule(due_date=date(2026, 7, 15), overdue_waived=True)
         assert is_schedule_overdue(schedule, date(2026, 8, 10)) is False
+
+
+def test_adjusting_first_due_date_shifts_the_rest_and_contract_date():
+    from unittest.mock import MagicMock
+
+    from app.services.schedule_management import update_schedule_item
+
+    client = SimpleNamespace(contract_date=date(2026, 3, 10))
+    plan = SimpleNamespace(
+        id="plan",
+        start_date=date(2026, 3, 10),
+        client=client,
+        total_months=3,
+        total_amount=Decimal("30000.00"),
+    )
+    month1 = SimpleNamespace(
+        month_number=1,
+        due_date=date(2026, 3, 10),
+        planned_amount=Decimal("10000.00"),
+        paid_amount=Decimal("0.00"),
+        status=PaymentScheduleStatus.PENDING,
+        paid_date=None,
+        installment_plan_id="plan",
+        installment_plan=plan,
+    )
+    month2 = SimpleNamespace(
+        month_number=2,
+        due_date=date(2026, 4, 30),
+        planned_amount=Decimal("10000.00"),
+        paid_amount=Decimal("0.00"),
+        installment_plan_id="plan",
+    )
+    month3 = SimpleNamespace(
+        month_number=3,
+        due_date=date(2026, 5, 30),
+        planned_amount=Decimal("10000.00"),
+        paid_amount=Decimal("0.00"),
+        installment_plan_id="plan",
+    )
+    db = MagicMock()
+    db.scalars.side_effect = [[month2, month3], [month1, month2, month3]]
+
+    update_schedule_item(db, month1, due_date=date(2026, 6, 12))
+
+    assert month1.due_date == date(2026, 6, 12)
+    assert month2.due_date == date(2026, 7, 30)
+    assert month3.due_date == date(2026, 8, 30)
+    assert client.contract_date == date(2026, 6, 12)
+    assert plan.start_date == date(2026, 6, 12)
+
+
+def test_adjusting_later_month_shifts_only_the_following_ones():
+    from unittest.mock import MagicMock
+
+    from app.services.schedule_management import update_schedule_item
+
+    client = SimpleNamespace(contract_date=date(2026, 3, 10))
+    plan = SimpleNamespace(
+        id="plan",
+        start_date=date(2026, 3, 10),
+        client=client,
+        total_months=3,
+        total_amount=Decimal("30000.00"),
+    )
+    month2 = SimpleNamespace(
+        month_number=2,
+        due_date=date(2026, 4, 30),
+        planned_amount=Decimal("10000.00"),
+        paid_amount=Decimal("0.00"),
+        status=PaymentScheduleStatus.PENDING,
+        paid_date=None,
+        installment_plan_id="plan",
+        installment_plan=plan,
+    )
+    month3 = SimpleNamespace(
+        month_number=3,
+        due_date=date(2026, 5, 30),
+        planned_amount=Decimal("10000.00"),
+        paid_amount=Decimal("0.00"),
+        installment_plan_id="plan",
+    )
+    db = MagicMock()
+    db.scalars.side_effect = [[month3], [month2, month3]]
+
+    update_schedule_item(db, month2, due_date=date(2026, 8, 4))
+
+    assert month2.due_date == date(2026, 8, 4)
+    assert month3.due_date == date(2026, 9, 30)
+    assert client.contract_date == date(2026, 3, 10)

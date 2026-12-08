@@ -36,7 +36,7 @@ class ConvertToBankruptcyRequest(BaseModel):
     auto_installment: bool = False
     debt_amount: Decimal | None = Field(default=None, decimal_places=2)
     contract_total: Decimal | None = Field(default=None, gt=0, decimal_places=2)
-    contract_date: date | None = None
+    contract_date: date
 
     @model_validator(mode="after")
     def validate_installment_mode(self) -> "ConvertToBankruptcyRequest":

@@ -138,6 +138,53 @@ function getScheduleEditValues(
   );
 }
 
+function cascadeDueDatesFrom(
+  schedule: PaymentScheduleItem[],
+  draft: ScheduleDraft,
+  anchorId: string,
+  anchorDate: string,
+): ScheduleDraft {
+  if (!anchorDate) {
+    return draft;
+  }
+
+  const visible = schedule
+    .filter((item) => !draft.pendingDeletes.includes(item.id))
+    .slice()
+    .sort((a, b) => a.month_number - b.month_number);
+  const edits = { ...draft.edits };
+  const pendingAdds = draft.pendingAdds.map((item) => ({ ...item }));
+  const anchorIndex = visible.findIndex((item) => item.id === anchorId);
+  let cursor = anchorDate;
+
+  if (anchorIndex >= 0) {
+    const anchor = visible[anchorIndex];
+    const current = getScheduleEditValues(anchor, edits);
+    edits[anchor.id] = { ...current, due_date: anchorDate };
+    for (const item of visible.slice(anchorIndex + 1)) {
+      cursor = addOneMonth(cursor);
+      const values = getScheduleEditValues(item, edits);
+      edits[item.id] = { ...values, due_date: cursor };
+    }
+    for (let index = 0; index < pendingAdds.length; index += 1) {
+      cursor = addOneMonth(cursor);
+      pendingAdds[index] = { ...pendingAdds[index], due_date: cursor };
+    }
+    return { ...draft, edits, pendingAdds };
+  }
+
+  const addIndex = pendingAdds.findIndex((item) => item.tempId === anchorId);
+  if (addIndex >= 0) {
+    pendingAdds[addIndex] = { ...pendingAdds[addIndex], due_date: anchorDate };
+    for (let index = addIndex + 1; index < pendingAdds.length; index += 1) {
+      cursor = addOneMonth(cursor);
+      pendingAdds[index] = { ...pendingAdds[index], due_date: cursor };
+    }
+  }
+
+  return { ...draft, edits, pendingAdds };
+}
+
 function isScheduleDraftDirty(draft: ScheduleDraft, schedule: PaymentScheduleItem[]): boolean {
   const hasEdits = schedule.some((item) => {
     if (draft.pendingDeletes.includes(item.id)) {
@@ -456,10 +503,6 @@ export default function ClientDetailPage() {
 
   useEffect(() => {
     if (!client) return;
-    setConvertForm((prev) => ({
-      ...prev,
-      contract_date: client.contract_date,
-    }));
     const debt = "debt_amount" in client ? Number(client.debt_amount) : 0;
     setAutoTierForm({
       debt_amount: debt >= MIN_DEBT_AMOUNT ? formatAmountInput(debt) : "",
@@ -1207,11 +1250,20 @@ export default function ClientDetailPage() {
     }));
   }
 
+  function handleScheduleDueDateChange(anchorId: string, anchorDate: string) {
+    const scheduleItems = client && isDetail(client) ? client.payment_schedule : [];
+    setScheduleDraft((current) => cascadeDueDatesFrom(scheduleItems, current, anchorId, anchorDate));
+  }
+
   function updatePendingAdd(
     tempId: string,
     field: "planned_amount" | "due_date",
     value: string,
   ) {
+    if (field === "due_date") {
+      handleScheduleDueDateChange(tempId, value);
+      return;
+    }
     setScheduleDraft((current) => ({
       ...current,
       pendingAdds: current.pendingAdds.map((item) =>
@@ -1284,11 +1336,12 @@ export default function ClientDetailPage() {
   async function applyScheduleDraftChanges() {
     if (!client || !isDetail(client) || !client.installment_plan) return;
 
-    const monthUpdates: Promise<unknown>[] = scheduleDraft.pendingDeletes.map((id) =>
-      scheduleApi.delete(id),
-    );
+    if (scheduleDraft.pendingDeletes.length > 0) {
+      await Promise.all(scheduleDraft.pendingDeletes.map((id) => scheduleApi.delete(id)));
+    }
 
-    for (const item of client.payment_schedule) {
+    const ordered = [...client.payment_schedule].sort((a, b) => a.month_number - b.month_number);
+    for (const item of ordered) {
       if (scheduleDraft.pendingDeletes.includes(item.id)) {
         continue;
       }
@@ -1304,12 +1357,8 @@ export default function ClientDetailPage() {
       }
 
       if (Object.keys(payload).length > 0) {
-        monthUpdates.push(scheduleApi.update(item.id, payload));
+        await scheduleApi.update(item.id, payload);
       }
-    }
-
-    if (monthUpdates.length > 0) {
-      await Promise.all(monthUpdates);
     }
 
     for (const add of scheduleDraft.pendingAdds) {
@@ -1630,6 +1679,11 @@ export default function ClientDetailPage() {
         setConvertError(contractError);
         return;
       }
+    }
+
+    if (!convertForm.contract_date) {
+      setConvertError("Укажите дату первого платежа — она станет датой договора");
+      return;
     }
 
     setConvertSaving(true);
@@ -2634,11 +2688,7 @@ export default function ClientDetailPage() {
             <form onSubmit={handleConvertToBankruptcy} className="mt-3 space-y-3 border-t border-border pt-3">
               <SectionTitle
                 title="Перевести на банкротство"
-                description={
-                  convertForm.auto_installment
-                    ? "График создаётся автоматически по тарифу из суммы долга"
-                    : "Составьте индивидуальный график вручную: сумма договора и помесячные платежи"
-                }
+                description="Дату первого платежа вводит тот, кто переводит клиента. Эта дата становится датой договора и началом графика, а не днём оплаты сбора."
               />
               <label className="flex items-center gap-2 text-sm text-foreground">
                 <input
@@ -2669,13 +2719,14 @@ export default function ClientDetailPage() {
                       required
                     />
                   </FormField>
-                  <FormField label="Дата первого платежа / договора">
+                  <FormField label="Дата первого платежа">
                     <Input
                       type="date"
                       value={convertForm.contract_date}
                       onChange={(e) =>
                         setConvertForm({ ...convertForm, contract_date: e.target.value })
                       }
+                      required
                     />
                   </FormField>
                 </div>
@@ -2694,7 +2745,7 @@ export default function ClientDetailPage() {
                       }
                     />
                   </FormField>
-                  <FormField label="Дата первого платежа / договора">
+                  <FormField label="Дата первого платежа">
                     <Input
                       type="date"
                       value={convertForm.contract_date}
@@ -3059,9 +3110,9 @@ export default function ClientDetailPage() {
               canEditSchedule
                 ? canEditContractTotal
                   ? isManualInstallment
-                    ? "Задайте сумму договора и месяцы — сохранение выровняет расхождения автоматически"
-                    : "1-й месяц = дата договора, дальше по месяцам. Сумму договора можно менять прямо здесь"
-                  : "Можно править суммы, даты и месяцы. Оплаты вносит руководитель, изменения пишутся в журнал"
+                    ? "Задайте сумму договора и месяцы. Если сдвинуть дату любого месяца, следующие пересчитаются от неё"
+                    : "1-й месяц = дата договора. Если сдвинуть дату любого месяца, следующие пересчитаются от неё"
+                  : "Можно править суммы, даты и месяцы. Сдвиг одной даты переносит следующие. Оплаты вносит руководитель"
                 : "Раскройте, чтобы посмотреть помесячный график"
             }
             badge={
@@ -3226,18 +3277,7 @@ export default function ClientDetailPage() {
                                 type="date"
                                 className="max-w-[142px] py-0.5"
                                 value={editValues.due_date}
-                                onChange={(e) =>
-                                  setScheduleDraft((current) => ({
-                                    ...current,
-                                    edits: {
-                                      ...current.edits,
-                                      [item.id]: {
-                                        ...editValues,
-                                        due_date: e.target.value,
-                                      },
-                                    },
-                                  }))
-                                }
+                                onChange={(e) => handleScheduleDueDateChange(item.id, e.target.value)}
                               />
                             ) : (
                               <div className="leading-tight">
