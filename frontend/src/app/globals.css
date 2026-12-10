@@ -322,9 +322,9 @@ body {
   }
 
   .nav-item-active {
-    @apply nav-item text-white;
-    background-image: var(--brand-gradient);
-    box-shadow: var(--shadow-brand);
+    @apply nav-item text-chrome-text;
+    background-color: rgb(255 255 255 / 0.1);
+    box-shadow: inset 2px 0 0 rgb(255 255 255 / 0.9);
   }
 
   .nav-item-inactive {
@@ -332,7 +332,7 @@ body {
   }
 
   .data-table {
-    @apply min-w-full text-sm;
+    @apply min-w-full text-xs;
   }
 
   .data-table thead tr {
@@ -340,7 +340,7 @@ body {
   }
 
   .data-table th {
-    @apply px-3 py-2.5 font-semibold;
+    @apply px-2 py-1.5 font-semibold;
   }
 
   .data-table tbody tr {
@@ -348,7 +348,7 @@ body {
   }
 
   .data-table td {
-    @apply px-3 py-2.5 align-middle;
+    @apply px-2 py-1 align-middle;
   }
 
   .data-table tbody tr.is-editing {
@@ -394,7 +394,7 @@ body {
     }
 
     .table-cards tbody tr {
-      @apply mb-2 rounded-lg border border-border bg-surface p-3.5 shadow-soft;
+      @apply mb-1.5 rounded-lg border border-border bg-surface p-2.5 shadow-soft;
     }
 
     .table-cards tbody tr:hover {
@@ -470,7 +470,7 @@ body {
   }
 
   .history-item {
-    @apply interactive flex flex-col gap-2 rounded-md border border-border bg-surface px-3 py-2.5 shadow-soft hover:shadow-card lg:flex-row lg:flex-wrap lg:items-center lg:justify-between lg:gap-1.5 lg:px-2 lg:py-1.5;
+    @apply interactive flex flex-col gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 shadow-soft hover:shadow-card lg:flex-row lg:flex-wrap lg:items-center lg:justify-between lg:gap-1.5 lg:px-2 lg:py-1;
   }
 
   .history-item-actions {
@@ -487,7 +487,7 @@ body {
 
   /* Строка таблицы, свёрнутая в карточку на телефоне. */
   .row-card {
-    @apply rounded-lg border border-border bg-surface p-3.5 shadow-soft;
+    @apply rounded-lg border border-border bg-surface p-2.5 shadow-soft;
   }
 
   .row-card-overdue {
@@ -721,7 +721,6 @@ body {
     @apply text-white;
   }
 
-  /* Активный раздел — тонкая brand-планка сверху. */
   .mobile-bottom-nav-item-active::before {
     content: "";
     position: absolute;
@@ -730,7 +729,7 @@ body {
     right: 28%;
     height: 2.5px;
     border-radius: 0 0 3px 3px;
-    background-image: var(--brand-gradient);
+    background-color: rgb(255 255 255 / 0.9);
   }
 
   .mobile-menu-sheet {
@@ -747,7 +746,7 @@ body {
   }
 
   .mobile-client-card {
-    @apply interactive block rounded-md border border-border bg-surface p-3 shadow-soft hover:shadow-card;
+    @apply interactive block rounded-md border border-border bg-surface p-2.5 shadow-soft hover:shadow-card;
   }
 
   .mobile-client-card-overdue {

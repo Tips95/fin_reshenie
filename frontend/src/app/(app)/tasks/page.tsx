@@ -150,7 +150,7 @@ export default function TasksPage() {
             {tasks.map((task) => (
               <div
                 key={task.id}
-                className="rounded-md border border-border bg-surface-muted p-2.5"
+                className="rounded-md border border-border bg-surface-muted px-2.5 py-1.5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -190,12 +190,14 @@ export default function TasksPage() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
+                      size="sm"
                       disabled={savingId === task.id}
                       onClick={() => handleTaskAction(task.id, "done")}
                     >
                       {savingId === task.id ? "..." : "Выполнено"}
                     </Button>
                     <Button
+                      size="sm"
                       variant="secondary"
                       disabled={savingId === task.id}
                       onClick={() => handleTaskAction(task.id, "dismissed")}

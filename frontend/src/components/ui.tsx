@@ -127,11 +127,13 @@ export function ActionMenu({
   children,
   align = "right",
   className,
+  size = "md",
 }: {
   label?: string;
   children: React.ReactNode;
   align?: "left" | "right";
   className?: string;
+  size?: "sm" | "md";
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +167,7 @@ export function ActionMenu({
       <Button
         type="button"
         variant="secondary"
+        size={size}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={label}
@@ -839,14 +842,18 @@ export function Metric({
 /** Якорная навигация длинной страницы с подсветкой раздела, который сейчас на экране. */
 export function SectionNav({
   items,
+  activeId,
   onSelect,
 }: {
   items: ReadonlyArray<{ id: string; label: string }>;
+  activeId?: string;
   onSelect?: (id: string) => void;
 }) {
   const [active, setActive] = useState<string | null>(items[0]?.id ?? null);
+  const controlled = activeId !== undefined;
 
   useEffect(() => {
+    if (controlled) return;
     function update() {
       let current: string | null = items[0]?.id ?? null;
       for (const item of items) {
@@ -858,7 +865,9 @@ export function SectionNav({
     update();
     window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
-  }, [items]);
+  }, [items, controlled]);
+
+  const current = controlled ? activeId : active;
 
   return (
     <nav className="section-nav" aria-label="Разделы страницы">
@@ -867,9 +876,9 @@ export function SectionNav({
           <button
             key={item.id}
             type="button"
-            className={cn("section-nav-item", active === item.id && "section-nav-item-active")}
+            className={cn("section-nav-item", current === item.id && "section-nav-item-active")}
             onClick={() => {
-              setActive(item.id);
+              if (!controlled) setActive(item.id);
               if (onSelect) {
                 onSelect(item.id);
                 return;

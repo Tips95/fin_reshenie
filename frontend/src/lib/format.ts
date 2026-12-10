@@ -137,6 +137,7 @@ export function auditFieldLabel(fieldName: string | null | undefined): string {
   const labels: Record<string, string> = {
     planned_amount: "Сумма платежа",
     due_date: "Дата платежа",
+    phone: "Телефон",
     deferred_until: "Отсрочка до",
     deferral_comment: "Комментарий отсрочки",
     overdue_waived: "Снятие просрочки",

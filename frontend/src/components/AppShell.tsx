@@ -26,14 +26,15 @@ import { useOpenTasksCount } from "@/modules/tasks/useOpenTasksCount";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
 const navItems = [
-  { href: "/agent", label: "Мой кабинет", icon: "◈", shortLabel: "Кабинет", roles: ["agent"] },
-  { href: "/", label: "Дашборд", icon: "◈", shortLabel: "Дашборд", hideFor: ["call_center", "agent"] },
+  { href: "/agent", label: "Мой кабинет", icon: "◈", shortLabel: "Кабинет", roles: ["agent"], group: "work" },
+  { href: "/", label: "Дашборд", icon: "◈", shortLabel: "Дашборд", hideFor: ["call_center", "agent"], group: "work" },
   {
     href: "/overdues",
     label: "Просрочки",
     icon: "⚠",
     shortLabel: "Просрочки",
     roles: ["owner", "manager", "head_manager", "collector"],
+    group: "work",
   },
   {
     href: "/questionnaires",
@@ -41,54 +42,20 @@ const navItems = [
     icon: "▤",
     shortLabel: "Лиды",
     hideFor: ["collector"],
+    group: "work",
   },
-  { href: "/agent/chat", label: "Чат с куратором", icon: "✉", shortLabel: "Чат", roles: ["agent"] },
-  { href: "/agent/rating", label: "Рейтинг", icon: "★", shortLabel: "Рейтинг", roles: ["agent"] },
-  { href: "/agent/price", label: "Прайс", icon: "₽", shortLabel: "Прайс", roles: ["agent"] },
-  { href: "/agent/guide", label: "Регламент", icon: "▧", shortLabel: "Регламент", roles: ["agent"] },
-  { href: "/agent/learn", label: "Обучение", icon: "✎", shortLabel: "Обучение", roles: ["agent"] },
-  {
-    href: "/questionnaires/stats",
-    label: "Статистика лидов",
-    icon: "◍",
-    shortLabel: "Статист.",
-    roles: ["owner", "manager", "head_manager"],
-  },
-  {
-    href: "/agents",
-    label: "Удалённые менеджеры",
-    icon: "◬",
-    shortLabel: "Удалённые",
-    roles: ["owner", "manager", "head_manager"],
-  },
-  {
-    href: "/civil-cases",
-    label: "Гражданские дела",
-    icon: "⚖",
-    shortLabel: "Гражд.",
-    roles: ["owner", "manager", "executor"],
-  },
-  {
-    href: "/clients/collection",
-    label: "Сбор документов",
-    icon: "◫",
-    shortLabel: "Сбор",
-    feature: "document_collection" as const,
-    hideFor: ["collector"],
-  },
+  { href: "/agent/chat", label: "Чат с куратором", icon: "✉", shortLabel: "Чат", roles: ["agent"], group: "work" },
+  { href: "/agent/rating", label: "Рейтинг", icon: "★", shortLabel: "Рейтинг", roles: ["agent"], group: "work" },
+  { href: "/agent/price", label: "Прайс", icon: "₽", shortLabel: "Прайс", roles: ["agent"], group: "work" },
+  { href: "/agent/guide", label: "Регламент", icon: "▧", shortLabel: "Регламент", roles: ["agent"], group: "work" },
+  { href: "/agent/learn", label: "Обучение", icon: "✎", shortLabel: "Обучение", roles: ["agent"], group: "work" },
   {
     href: "/clients/contracts",
     label: "Договоры",
     icon: "◎",
     shortLabel: "Договоры",
     roles: ["owner", "manager", "head_manager", "call_center", "collector"],
-  },
-  {
-    href: "/analytics",
-    label: "Аналитика",
-    icon: "◉",
-    ownerOnly: true,
-    feature: "analytics" as const,
+    group: "work",
   },
   {
     href: "/tasks",
@@ -97,6 +64,48 @@ const navItems = [
     shortLabel: "Задачи",
     roles: ["owner", "manager", "head_manager"],
     feature: "tasks" as const,
+    group: "work",
+  },
+  {
+    href: "/clients/collection",
+    label: "Сбор документов",
+    icon: "◫",
+    shortLabel: "Сбор",
+    feature: "document_collection" as const,
+    hideFor: ["collector"],
+    group: "work",
+  },
+  {
+    href: "/civil-cases",
+    label: "Гражданские дела",
+    icon: "⚖",
+    shortLabel: "Гражд.",
+    roles: ["owner", "manager", "executor"],
+    group: "work",
+  },
+  {
+    href: "/questionnaires/stats",
+    label: "Статистика лидов",
+    icon: "◍",
+    shortLabel: "Статист.",
+    roles: ["owner", "manager", "head_manager"],
+    group: "books",
+  },
+  {
+    href: "/agents",
+    label: "Удалённые менеджеры",
+    icon: "◬",
+    shortLabel: "Удалённые",
+    roles: ["owner", "manager", "head_manager"],
+    group: "books",
+  },
+  {
+    href: "/analytics",
+    label: "Аналитика",
+    icon: "◉",
+    ownerOnly: true,
+    feature: "analytics" as const,
+    group: "books",
   },
   {
     href: "/expenses",
@@ -104,15 +113,17 @@ const navItems = [
     icon: "◇",
     ownerOnly: true,
     feature: "expenses" as const,
+    group: "books",
   },
-  { href: "/audit", label: "Журнал", icon: "▣", ownerOnly: true },
-  { href: "/users", label: "Команда", icon: "◌", ownerOnly: true },
+  { href: "/audit", label: "Журнал", icon: "▣", ownerOnly: true, group: "books" },
+  { href: "/users", label: "Команда", icon: "◌", ownerOnly: true, group: "books" },
   {
     href: "/pricing",
     label: "Тарифы",
     icon: "◆",
     ownerOnly: true,
     feature: "pricing" as const,
+    group: "books",
   },
   {
     href: "/settings",
@@ -120,6 +131,7 @@ const navItems = [
     icon: "⚙",
     shortLabel: "Настр.",
     roles: ["owner", "collector"],
+    group: "books",
   },
 ] as Array<{
   href: string;
@@ -129,6 +141,7 @@ const navItems = [
   ownerOnly?: boolean;
   roles?: string[];
   hideFor?: string[];
+  group?: "work" | "books";
   feature?: keyof ReturnType<typeof getOrganizationFeatures>;
 }>;
 
@@ -235,26 +248,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <nav className="mt-3 min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
-            {visibleNav.map((item) => {
-              const active = isNavActive(pathname, item.href);
-              const badge = item.href === "/tasks" ? openTasksCount : 0;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  data-tour={`nav-${item.href}`}
-                  className={cn(active ? "nav-item-active" : "nav-item-inactive", "relative")}
-                >
-                  <span className="w-4 text-center text-[11px] opacity-70">{item.icon}</span>
-                  <span className="min-w-0 truncate">{item.label}</span>
-                  {badge > 0 ? (
-                    <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-white/20 px-1 text-[10px] font-bold text-white">
-                      {badge > 99 ? "99+" : badge}
-                    </span>
-                  ) : null}
-                </Link>
-              );
-            })}
+            {visibleNav.some((item) => item.group === "books") ? (
+              <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-chrome-muted">
+                Работа
+              </p>
+            ) : null}
+            {visibleNav
+              .filter((item) => item.group !== "books")
+              .map((item) => {
+                const active = isNavActive(pathname, item.href);
+                const badge = item.href === "/tasks" ? openTasksCount : 0;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    data-tour={`nav-${item.href}`}
+                    className={cn(active ? "nav-item-active" : "nav-item-inactive", "relative")}
+                  >
+                    <span className="w-4 text-center text-[11px] opacity-70">{item.icon}</span>
+                    <span className="min-w-0 truncate">{item.label}</span>
+                    {badge > 0 ? (
+                      <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-status-danger-solid px-1 text-[10px] font-bold text-white">
+                        {badge > 99 ? "99+" : badge}
+                      </span>
+                    ) : null}
+                  </Link>
+                );
+              })}
+            {visibleNav.some((item) => item.group === "books") ? (
+              <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-[0.08em] text-chrome-muted">
+                Учёт
+              </p>
+            ) : null}
+            {visibleNav
+              .filter((item) => item.group === "books")
+              .map((item) => {
+                const active = isNavActive(pathname, item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    data-tour={`nav-${item.href}`}
+                    className={cn(active ? "nav-item-active" : "nav-item-inactive", "relative")}
+                  >
+                    <span className="w-4 text-center text-[11px] opacity-70">{item.icon}</span>
+                    <span className="min-w-0 truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
           </nav>
 
           <div className="mt-auto space-y-2 border-t border-chrome-border pt-3">

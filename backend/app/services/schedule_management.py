@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -195,13 +195,80 @@ def clear_overdue_for_cancelled_client(db: Session, client_id) -> None:
         task.completion_note = "Клиент отменён"
 
 
+def _cents(value: Decimal) -> int:
+    return int((value * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _from_cents(cents: int) -> Decimal:
+    return (Decimal(cents) / Decimal(100)).quantize(Decimal("0.01"))
+
+
+def _plan_even_redistribution(
+    schedules: list[PaymentSchedule],
+    schedule: PaymentSchedule,
+    new_amount: Decimal,
+    original_total: Decimal,
+) -> list[tuple[PaymentSchedule, Decimal]]:
+    """Делит остаток договора поровну по следующим неоплаченным месяцам.
+
+    Уже закрытые месяцы не трогает. Сумма графика остаётся прежней.
+    """
+    following = [item for item in schedules if item.month_number > schedule.month_number]
+    locked = [
+        item
+        for item in following
+        if item.paid_amount >= item.planned_amount and item.planned_amount > Decimal("0.00")
+    ]
+    locked_ids = {id(item) for item in locked}
+    adjustable = [item for item in following if id(item) not in locked_ids]
+    if not adjustable:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Нет следующих платежей, которые можно пересчитать",
+        )
+
+    fixed = Decimal("0.00")
+    for item in schedules:
+        if item is schedule:
+            continue
+        if item.month_number < schedule.month_number or id(item) in locked_ids:
+            fixed += item.planned_amount
+    fixed += new_amount
+    pool = original_total - fixed
+    floors = [item.paid_amount for item in adjustable]
+    floor_sum = sum(floors, Decimal("0.00"))
+    if pool < floor_sum:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Сумма слишком большая: на следующие платежи уже оплачено больше, чем останется",
+        )
+
+    extra_cents = _cents(pool - floor_sum)
+    count = len(adjustable)
+    each = extra_cents // count
+    leftover = extra_cents - each * count
+    planned: list[tuple[PaymentSchedule, Decimal]] = []
+    for index, item in enumerate(adjustable):
+        share = each + (leftover if index == count - 1 else 0)
+        amount = _from_cents(_cents(floors[index]) + share)
+        if amount <= Decimal("0.00"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Нельзя перераспределить: на следующий платёж не остаётся суммы",
+            )
+        planned.append((item, amount))
+    return planned
+
+
 def update_schedule_item(
     db: Session,
     schedule: PaymentSchedule,
     *,
     planned_amount: Decimal | None = None,
     due_date: date | None = None,
+    redistribute_remaining: bool = False,
 ) -> PaymentSchedule:
+    redistribution: list[tuple[PaymentSchedule, Decimal]] = []
     if planned_amount is not None:
         if planned_amount <= Decimal("0.00"):
             raise HTTPException(
@@ -213,7 +280,26 @@ def update_schedule_item(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Сумма месяца не может быть меньше уже оплаченного",
             )
+        if redistribute_remaining:
+            loaded = list(
+                db.scalars(
+                    select(PaymentSchedule)
+                    .where(PaymentSchedule.installment_plan_id == schedule.installment_plan_id)
+                    .order_by(PaymentSchedule.month_number)
+                )
+            )
+            original_total = sum((item.planned_amount for item in loaded), Decimal("0.00"))
+            redistribution = _plan_even_redistribution(
+                loaded,
+                schedule,
+                planned_amount,
+                original_total,
+            )
         schedule.planned_amount = planned_amount
+
+    for item, amount in redistribution:
+        item.planned_amount = amount
+        _refresh_schedule_status(item)
 
     if due_date is not None and due_date != schedule.due_date:
         schedule.due_date = due_date

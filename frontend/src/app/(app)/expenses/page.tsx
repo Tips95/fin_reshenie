@@ -44,16 +44,18 @@ import { PayeeRow, PayoutTracking } from "@/modules/expenses/PayoutTracking";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
 const EXPENSE_SECTIONS = [
+  { id: "one-time", label: "Разовые" },
   { id: "manager-payouts", label: "Менеджерские" },
   { id: "agent-payouts", label: "Удалённые" },
   { id: "civil-shares", label: "Гражданка" },
   { id: "deposit-fin", label: "Депозит и фин." },
-  { id: "one-time", label: "Разовые" },
   { id: "salary", label: "Зарплата" },
   { id: "production", label: "Производственные" },
   { id: "add-expense", label: "Новая статья" },
   { id: "history", label: "История" },
 ] as const;
+
+type ExpenseSection = (typeof EXPENSE_SECTIONS)[number]["id"];
 
 const emptyOneTimeForm = {
   name: "",
@@ -329,17 +331,18 @@ function ExpenseTable({
                   </>
                 )}
                 <td data-label="Действия">
-                  <div className="flex flex-wrap justify-end gap-1">
+                  <div className="flex flex-nowrap items-center justify-end gap-1">
                     {trackMonthlyPayments && periodMonth && isEditingPayment && payment && (
                       <>
                         <Button
                           type="button"
+                          size="sm"
                           disabled={savingPaymentId === payment.id}
                           onClick={() => onSavePaymentEdit?.(payment.id)}
                         >
                           {savingPaymentId === payment.id ? "…" : "Сохранить"}
                         </Button>
-                        <Button type="button" variant="secondary" onClick={onCancelPaymentEdit}>
+                        <Button type="button" size="sm" variant="secondary" onClick={onCancelPaymentEdit}>
                           Отмена
                         </Button>
                       </>
@@ -351,6 +354,7 @@ function ExpenseTable({
                       payment && (
                         <Button
                           type="button"
+                          size="sm"
                           variant="secondary"
                           onClick={() => onStartPaymentEdit?.(payment)}
                         >
@@ -360,6 +364,7 @@ function ExpenseTable({
                     {trackMonthlyPayments && periodMonth && !isPaid && showPayDay && (
                       <Button
                         type="button"
+                        size="sm"
                         disabled={recordingId === item.id}
                         onClick={() => onRecordPayment(item)}
                       >
@@ -368,11 +373,12 @@ function ExpenseTable({
                     )}
                     {!isEditingPayment && (
                       <>
-                        <Button type="button" variant="ghost" onClick={() => onStartEdit(item)}>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => onStartEdit(item)}>
                           Изменить
                         </Button>
                         <Button
                           type="button"
+                          size="sm"
                           variant="ghost"
                           aria-label={`Удалить ${item.name}`}
                           title="Удалить статью"
@@ -412,6 +418,7 @@ export default function ExpensesPage() {
   const [paymentEditForm, setPaymentEditForm] = useState<PaymentEditForm | null>(null);
   const [savingPaymentId, setSavingPaymentId] = useState<string | null>(null);
   const [periodMonth, setPeriodMonth] = useState(currentMonthValue());
+  const [section, setSection] = useState<ExpenseSection>("one-time");
   const [historyMonthFilter, setHistoryMonthFilter] = useState<string>("");
   const [managerPayouts, setManagerPayouts] = useState<ManagerFirstCommissionsOverview | null>(null);
   const [civilShares, setCivilShares] = useState<CivilSharesOverview | null>(null);
@@ -583,11 +590,13 @@ export default function ExpensesPage() {
         expense_date: oneTimeForm.expense_date,
         comment: oneTimeForm.comment.trim() || null,
       });
+      const keptDate = oneTimeForm.expense_date;
       setOneTimeForm({
         ...emptyOneTimeForm,
-        expense_date: new Date().toISOString().slice(0, 10),
+        expense_date: keptDate,
       });
-      loadData();
+      setOneTimeExpenses(await expensesApi.listOneTime({ period_month: periodMonth }));
+      document.getElementById("one-time-expense-name")?.focus();
     } catch (err) {
       setError(
         err instanceof ApiRequestError || err instanceof Error
@@ -818,8 +827,8 @@ export default function ExpensesPage() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="space-y-4">
+    <div className="page-stack">
+      <div className="space-y-3">
         <PageHeader
           title="Расходы и выплаты"
           subtitle="Зарплатный проект, производственные расходы, доли и обязательные платежи"
@@ -842,46 +851,45 @@ export default function ExpensesPage() {
 
         {error && <p className="alert-danger">{error}</p>}
 
-        <MetricStrip columns={5}>
-          <Metric
-            label="Итого в месяц"
-            value={formatMoney(totalWithOneTime)}
-            tone="danger"
-            hint={`${activeExpenses.length} статей и ${oneTimeExpenses.length} разовых`}
-          />
-          <Metric
-            label="Зарплатный проект"
-            value={formatMoney(salaryTotal)}
-            hint={`${salaryExpenses.length} сотрудников`}
-          />
-          <Metric
-            label="Производственные"
-            value={formatMoney(productionTotal)}
-            hint={`${productionExpenses.length} статей`}
-          />
-          <Metric
-            label={`Разовые · ${formatMonthLabel(periodMonth)}`}
-            value={formatMoney(oneTimeMonthTotal)}
-            tone="warning"
-            hint={`${oneTimeExpenses.length} записей`}
-          />
-          <Metric
-            label="Зарплата выплачена"
-            value={formatMoney(monthPaidTotal)}
-            tone="success"
-            hint={`${monthPaidCount} из ${salaryExpenses.length} · ждут ${monthPendingCount}`}
-            className="col-span-2 lg:col-span-1"
-          />
-        </MetricStrip>
+        <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
+          <p>
+            <span className="text-muted">Итого </span>
+            <span className="font-semibold tabular-nums text-status-danger-text">
+              {formatMoney(totalWithOneTime)}
+            </span>
+          </p>
+          <p className="text-muted">
+            зарплата <span className="tabular-nums text-foreground">{formatMoney(salaryTotal)}</span>
+          </p>
+          <p className="text-muted">
+            производство{" "}
+            <span className="tabular-nums text-foreground">{formatMoney(productionTotal)}</span>
+          </p>
+          <p className="text-muted">
+            разовые{" "}
+            <span className="tabular-nums text-foreground">{formatMoney(oneTimeMonthTotal)}</span>
+          </p>
+          <p className="text-muted">
+            выплачено{" "}
+            <span className="tabular-nums text-status-success-text">{formatMoney(monthPaidTotal)}</span>
+            {" · "}
+            {monthPaidCount} из {salaryExpenses.length}
+          </p>
+        </div>
       </div>
 
-      <SectionNav items={EXPENSE_SECTIONS} />
+      <SectionNav
+        items={EXPENSE_SECTIONS}
+        activeId={section}
+        onSelect={(id) => setSection(id as ExpenseSection)}
+      />
 
+      {section === "manager-payouts" && (
       <Panel
         id="manager-payouts"
         dot="brand"
         title={`Менеджерские выплаты · ${formatMonthLabel(periodMonth)}`}
-        description="С октября 2026: 10 000 ₽ за своего клиента с договором на банкротство (по дате договора). Если в офис довела колл-центр — менеджеру 7 000 ₽ и ей 3 000 ₽. За клиента от удалённого менеджера — 5 000 ₽ после первого платежа. 1 000 ₽ за доверенность сюда не входит."
+        description="10 000 ₽ за своего клиента с договором. Колл-центр довела — 7 000 менеджеру и 3 000 ей. От удалённого — 5 000 после первого платежа."
       >
         {managerPayouts ? (
           <>
@@ -1014,9 +1022,11 @@ export default function ExpensesPage() {
           <EmptyState>Не удалось загрузить менеджерские</EmptyState>
         )}
       </Panel>
+      )}
 
-      <AgentPayouts month={periodMonth} />
+      {section === "agent-payouts" && <AgentPayouts month={periodMonth} />}
 
+      {(section === "civil-shares" || section === "deposit-fin") && (
       <PayoutTracking
         month={periodMonth}
         loading={loading}
@@ -1024,59 +1034,70 @@ export default function ExpensesPage() {
         outflows={mandatoryOutflows}
         markingLineKey={markingShareKey}
         markingPayeeId={markingSharePayeeId}
+        part={section === "civil-shares" ? "civil" : "deposit"}
         onMarkLine={(line, collected) => void handleMarkCivilShare(line, collected)}
         onMarkPayee={(payeeId, lines, collected) =>
           void handleMarkCivilShareAll(payeeId, lines, collected)
         }
       />
+      )}
 
+      {section === "one-time" && (
       <Panel
         id="one-time"
         dot="warning"
-        title={`Разовые расходы · ${formatMonthLabel(periodMonth)}`}
-        description="Траты только за выбранный месяц — попадают в чистую прибыль на дашборде."
+        title={`Разовые · ${formatMonthLabel(periodMonth)}`}
+        description="Сразу в прибыль выбранного месяца. Дата остаётся, можно вносить следующий расход."
         action={
           <span className="tabular text-sm font-semibold text-foreground">
             {formatMoney(oneTimeMonthTotal)}
           </span>
         }
-        footer={
-          <form
-            onSubmit={handleCreateOneTime}
-            className="grid gap-2 md:grid-cols-2 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.4fr)_auto]"
-          >
-            <Input
-              placeholder="Название расхода"
-              value={oneTimeForm.name}
-              onChange={(e) => setOneTimeForm({ ...oneTimeForm, name: e.target.value })}
-              required
-            />
-            <Input
-              placeholder="Сумма, ₽"
-              type="number"
-              min={1}
-              step={1}
-              value={oneTimeForm.amount}
-              onChange={(e) => setOneTimeForm({ ...oneTimeForm, amount: e.target.value })}
-              required
-            />
-            <Input
-              type="date"
-              value={oneTimeForm.expense_date}
-              onChange={(e) => setOneTimeForm({ ...oneTimeForm, expense_date: e.target.value })}
-              required
-            />
-            <Input
-              placeholder="Комментарий (необязательно)"
-              value={oneTimeForm.comment}
-              onChange={(e) => setOneTimeForm({ ...oneTimeForm, comment: e.target.value })}
-            />
-            <Button type="submit" disabled={oneTimeSaving}>
-              {oneTimeSaving ? "Сохранение..." : "Добавить"}
-            </Button>
-          </form>
-        }
+        bodyClassName="space-y-2"
       >
+        <form
+          onSubmit={handleCreateOneTime}
+          className="grid items-center gap-1.5 lg:grid-cols-[minmax(0,1fr)_7.5rem_11.5rem_11rem_auto]"
+        >
+          <Input
+            id="one-time-expense-name"
+            placeholder="Название"
+            aria-label="Название разового расхода"
+            value={oneTimeForm.name}
+            onChange={(e) => setOneTimeForm({ ...oneTimeForm, name: e.target.value })}
+            required
+            className="min-w-0"
+          />
+          <Input
+            placeholder="Сумма"
+            aria-label="Сумма, рубли"
+            type="number"
+            min={1}
+            step={1}
+            value={oneTimeForm.amount}
+            onChange={(e) => setOneTimeForm({ ...oneTimeForm, amount: e.target.value })}
+            required
+            className="min-w-0"
+          />
+          <Input
+            type="date"
+            aria-label="Дата оплаты"
+            value={oneTimeForm.expense_date}
+            onChange={(e) => setOneTimeForm({ ...oneTimeForm, expense_date: e.target.value })}
+            required
+            className="min-w-0"
+          />
+          <Input
+            placeholder="Комментарий"
+            aria-label="Комментарий"
+            value={oneTimeForm.comment}
+            onChange={(e) => setOneTimeForm({ ...oneTimeForm, comment: e.target.value })}
+            className="min-w-0"
+          />
+          <Button type="submit" size="sm" disabled={oneTimeSaving}>
+            {oneTimeSaving ? "…" : "Добавить"}
+          </Button>
+        </form>
         {loading ? (
           <LoadingState text="Загрузка..." />
         ) : oneTimeExpenses.length === 0 ? (
@@ -1129,7 +1150,9 @@ export default function ExpensesPage() {
           </div>
         )}
       </Panel>
+      )}
 
+      {section === "salary" && (
       <Panel
         id="salary"
         dot="success"
@@ -1180,7 +1203,9 @@ export default function ExpensesPage() {
           />
         )}
       </Panel>
+      )}
 
+      {section === "production" && (
       <Panel
         id="production"
         title="Производственные расходы"
@@ -1210,7 +1235,9 @@ export default function ExpensesPage() {
           />
         )}
       </Panel>
+      )}
 
+      {section === "add-expense" && (
       <Panel
         id="add-expense"
         title="Новая статья расхода"
@@ -1290,7 +1317,9 @@ export default function ExpensesPage() {
           </div>
         </form>
       </Panel>
+      )}
 
+      {section === "history" && (
       <Panel
         id="history"
         title="История выплат"
@@ -1418,6 +1447,7 @@ export default function ExpensesPage() {
           </div>
         )}
       </Panel>
+      )}
     </div>
   );
 }

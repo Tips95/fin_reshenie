@@ -275,6 +275,308 @@ function mandatoryTypeHint(type: string): string {
   return "Укажите плановую сумму вручную";
 }
 
+type ScheduleEditorState = {
+  mode: "edit" | "create";
+  itemId: string | null;
+  monthNumber: number;
+  paidAmount: number;
+  amount: string;
+  dueDate: string;
+  redistribute: boolean;
+};
+
+type SchedulePreviewRow = {
+  id: string;
+  monthNumber: number;
+  dueDate: string;
+  amountCents: number;
+  dateChanged: boolean;
+  amountChanged: boolean;
+};
+
+function toCents(value: string | number): number {
+  const amount = typeof value === "string" ? Number(value) : value;
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round(amount * 100);
+}
+
+function sumCents(values: Map<string, number>): number {
+  let total = 0;
+  values.forEach((value) => {
+    total += value;
+  });
+  return total;
+}
+
+function formatPreviewMoney(cents: number): string {
+  if (cents % 100 === 0) return formatMoney(cents / 100);
+  return new Intl.NumberFormat("ru-RU", {
+    style: "currency",
+    currency: "RUB",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(cents / 100);
+}
+
+function previewScheduleEdit(
+  schedule: PaymentScheduleItem[],
+  item: PaymentScheduleItem,
+  nextAmount: string,
+  nextDate: string,
+  redistribute: boolean,
+): { rows: SchedulePreviewRow[]; error: string | null; totalCents: number; nextTotalCents: number } {
+  const ordered = [...schedule].sort((a, b) => a.month_number - b.month_number);
+  const original = new Map(ordered.map((row) => [row.id, toCents(row.planned_amount)]));
+  const totalCents = sumCents(original);
+  const amountCents = toCents(nextAmount);
+  if (!nextAmount.trim() || amountCents <= 0) {
+    return { rows: [], error: "Укажите сумму больше нуля", totalCents, nextTotalCents: totalCents };
+  }
+  if (amountCents < toCents(item.paid_amount)) {
+    return {
+      rows: [],
+      error: "Сумма не может быть меньше уже оплаченного",
+      totalCents,
+      nextTotalCents: totalCents,
+    };
+  }
+  if (!nextDate) {
+    return { rows: [], error: "Укажите дату платежа", totalCents, nextTotalCents: totalCents };
+  }
+
+  const amounts = new Map(original);
+  const dates = new Map(ordered.map((row) => [row.id, row.due_date]));
+  amounts.set(item.id, amountCents);
+  if (nextDate !== item.due_date) {
+    dates.set(item.id, nextDate);
+    let cursor = nextDate;
+    for (const row of ordered) {
+      if (row.month_number <= item.month_number) continue;
+      cursor = addOneMonth(cursor);
+      dates.set(row.id, cursor);
+    }
+  }
+
+  if (redistribute) {
+    const following = ordered.filter((row) => row.month_number > item.month_number);
+    const lockedIds = new Set(
+      following
+        .filter(
+          (row) => toCents(row.paid_amount) >= toCents(row.planned_amount) && toCents(row.planned_amount) > 0,
+        )
+        .map((row) => row.id),
+    );
+    const adjustable = following.filter((row) => !lockedIds.has(row.id));
+    if (adjustable.length === 0) {
+      return {
+        rows: [],
+        error: "Нет следующих платежей, которые можно пересчитать",
+        totalCents,
+        nextTotalCents: totalCents,
+      };
+    }
+    let fixed = amountCents;
+    for (const row of ordered) {
+      if (row.id === item.id) continue;
+      if (row.month_number < item.month_number || lockedIds.has(row.id)) {
+        fixed += original.get(row.id) ?? 0;
+      }
+    }
+    const pool = totalCents - fixed;
+    const floors = adjustable.map((row) => toCents(row.paid_amount));
+    const floorSum = floors.reduce((sum, value) => sum + value, 0);
+    if (pool < floorSum) {
+      return {
+        rows: [],
+        error: "Сумма слишком большая: на следующие платежи уже оплачено больше, чем останется",
+        totalCents,
+        nextTotalCents: totalCents,
+      };
+    }
+    const extra = pool - floorSum;
+    const each = Math.floor(extra / adjustable.length);
+    const leftover = extra - each * adjustable.length;
+    for (let index = 0; index < adjustable.length; index += 1) {
+      const row = adjustable[index];
+      const share = each + (index === adjustable.length - 1 ? leftover : 0);
+      const next = floors[index] + share;
+      if (next <= 0) {
+        return {
+          rows: [],
+          error: "Нельзя перераспределить: на следующий платёж не остаётся суммы",
+          totalCents,
+          nextTotalCents: totalCents,
+        };
+      }
+      amounts.set(row.id, next);
+    }
+  }
+
+  const rows: SchedulePreviewRow[] = [];
+  for (const row of ordered) {
+    if (row.month_number < item.month_number) continue;
+    const dueDate = dates.get(row.id) ?? row.due_date;
+    const amount = amounts.get(row.id) ?? 0;
+    const dateChanged = dueDate !== row.due_date;
+    const amountChanged = amount !== (original.get(row.id) ?? amount);
+    if (row.id === item.id || dateChanged || amountChanged) {
+      rows.push({
+        id: row.id,
+        monthNumber: row.month_number,
+        dueDate,
+        amountCents: amount,
+        dateChanged,
+        amountChanged,
+      });
+    }
+  }
+  const nextTotalCents = sumCents(amounts);
+  return { rows, error: null, totalCents, nextTotalCents };
+}
+
+function SchedulePaymentModal({
+  editor,
+  schedule,
+  saving,
+  error,
+  onChange,
+  onClose,
+  onSubmit,
+}: {
+  editor: ScheduleEditorState;
+  schedule: PaymentScheduleItem[];
+  saving: boolean;
+  error: string | null;
+  onChange: (next: ScheduleEditorState) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}) {
+  const edited = editor.itemId ? (schedule.find((row) => row.id === editor.itemId) ?? null) : null;
+  const laterAdjustable =
+    editor.mode === "edit" &&
+    schedule.some(
+      (row) =>
+        row.month_number > editor.monthNumber &&
+        toCents(row.paid_amount) < toCents(row.planned_amount),
+    );
+  const preview =
+    editor.mode === "edit" && edited
+      ? previewScheduleEdit(
+          schedule,
+          edited,
+          editor.amount,
+          editor.dueDate,
+          editor.redistribute && laterAdjustable,
+        )
+      : null;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={editor.mode === "create" ? "Новый платёж" : `Платёж · ${editor.monthNumber} месяц`}
+      description={
+        editor.mode === "create"
+          ? "Платёж добавится следующим в графике"
+          : "После сохранения следующие даты сразу перестроятся по порядку"
+      }
+    >
+      <form
+        className="space-y-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!preview?.error) onSubmit();
+        }}
+      >
+        <FormField label="Сумма, ₽">
+          <AmountInput
+            autoFocus
+            value={editor.amount}
+            onValueChange={(amount) => onChange({ ...editor, amount })}
+          />
+        </FormField>
+        {editor.mode === "edit" && editor.paidAmount > 0 ? (
+          <p className="text-xs text-muted">
+            Уже оплачено {formatMoney(editor.paidAmount)}. Новая сумма не может быть меньше.
+          </p>
+        ) : null}
+        <FormField label="Плановая дата оплаты">
+          <Input
+            type="date"
+            value={editor.dueDate}
+            onChange={(event) => onChange({ ...editor, dueDate: event.target.value })}
+          />
+        </FormField>
+        {edited && editor.dueDate && editor.dueDate !== edited.due_date ? (
+          <p className="text-xs text-muted">
+            Следующие месяцы сдвинутся по порядку: каждый следующий — на 30-е число.
+          </p>
+        ) : null}
+        {laterAdjustable ? (
+          <label className="flex items-start gap-2 rounded-md border border-border bg-surface-muted px-3 py-2 text-sm text-foreground">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={editor.redistribute}
+              onChange={(event) => onChange({ ...editor, redistribute: event.target.checked })}
+            />
+            <span>
+              Перераспределить равномерно оставшиеся суммы
+              <span className="mt-0.5 block text-xs text-muted">
+                При изменении платежа оставшиеся суммы пересчитаются поровну, сумма договора сохранится.
+              </span>
+            </span>
+          </label>
+        ) : null}
+        {preview?.error ? <p className="alert-danger">{preview.error}</p> : null}
+        {preview && !preview.error && preview.rows.some((row) => row.dateChanged || row.amountChanged) ? (
+          <div className="overflow-hidden rounded-md border border-border">
+            <p className="border-b border-border px-3 py-2 text-xs text-muted">
+              Как станет график
+              {editor.redistribute
+                ? ` · договор ${formatPreviewMoney(preview.totalCents)}`
+                : preview.nextTotalCents !== preview.totalCents
+                  ? ` · договор станет ${formatPreviewMoney(preview.nextTotalCents)}`
+                  : ""}
+            </p>
+            <ul>
+              {preview.rows.map((row) => (
+                <li
+                  key={row.id}
+                  className="flex items-center justify-between gap-3 border-b border-border px-3 py-1.5 text-sm last:border-b-0"
+                >
+                  <span className="w-14 text-muted">{row.monthNumber} мес.</span>
+                  <span className={row.dateChanged ? "font-medium text-foreground" : "text-muted"}>
+                    {formatDate(row.dueDate)}
+                  </span>
+                  <span
+                    className={
+                      row.amountChanged
+                        ? "font-medium tabular-nums text-foreground"
+                        : "tabular-nums text-muted"
+                    }
+                  >
+                    {formatPreviewMoney(row.amountCents)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {error ? <p className="alert-danger">{error}</p> : null}
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button type="submit" disabled={saving || Boolean(preview?.error)}>
+            {saving ? "Сохранение..." : "Сохранить"}
+          </Button>
+          <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
+            Отмена
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function ClientDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -328,6 +630,9 @@ export default function ClientDetailPage() {
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleEditor, setScheduleEditor] = useState<ScheduleEditorState | null>(null);
+  const [scheduleEditorSaving, setScheduleEditorSaving] = useState(false);
+  const [scheduleEditorError, setScheduleEditorError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
@@ -1217,30 +1522,144 @@ export default function ClientDetailPage() {
     }));
   }
 
-  function handleToggleScheduleDelete(id: string) {
-    setScheduleDraft((current) => {
-      const pendingDeletes = current.pendingDeletes.includes(id)
-        ? current.pendingDeletes.filter((itemId) => itemId !== id)
-        : [...current.pendingDeletes, id];
-      const edits = { ...current.edits };
-      delete edits[id];
+  async function handleToggleScheduleDelete(id: string) {
+    if (!client || !isDetail(client)) return;
+    const item = client.payment_schedule.find((row) => row.id === id);
+    if (!item) return;
+    const confirmed = window.confirm(
+      `Удалить ${item.month_number}-й месяц (${formatDate(item.due_date)}, ${formatMoney(item.planned_amount)})?`,
+    );
+    if (!confirmed) return;
+    setScheduleSaving(true);
+    setScheduleError(null);
+    try {
+      await scheduleApi.delete(id);
+      await refreshClient();
+      showToast("Месяц удалён из графика");
+    } catch (error) {
+      const message = error instanceof ApiRequestError ? error.message : "Не удалось удалить месяц";
+      setScheduleError(message);
+      showToast(message, "error");
+    } finally {
+      setScheduleSaving(false);
+    }
+  }
 
-      return {
-        ...current,
-        pendingDeletes,
-        pendingWaives: current.pendingWaives.filter((itemId) => itemId !== id),
-        edits,
-      };
+  async function handleToggleScheduleWaive(id: string) {
+    const confirmed = window.confirm("Снять просрочку с этого месяца?");
+    if (!confirmed) return;
+    setScheduleSaving(true);
+    setScheduleError(null);
+    try {
+      await scheduleApi.waiveOverdue(id);
+      await refreshClient();
+      showToast("Просрочка снята");
+    } catch (error) {
+      const message =
+        error instanceof ApiRequestError ? error.message : "Не удалось снять просрочку";
+      setScheduleError(message);
+      showToast(message, "error");
+    } finally {
+      setScheduleSaving(false);
+    }
+  }
+
+  function openScheduleEditor(item: PaymentScheduleItem) {
+    const values = getScheduleEditValues(item, scheduleDraft.edits);
+    setScheduleEditorError(null);
+    setScheduleEditor({
+      mode: "edit",
+      itemId: item.id,
+      monthNumber: item.month_number,
+      paidAmount: Number(item.paid_amount),
+      amount: formatAmountInput(values.planned_amount),
+      dueDate: values.due_date,
+      redistribute: false,
     });
   }
 
-  function handleToggleScheduleWaive(id: string) {
-    setScheduleDraft((current) => ({
-      ...current,
-      pendingWaives: current.pendingWaives.includes(id)
-        ? current.pendingWaives.filter((itemId) => itemId !== id)
-        : [...current.pendingWaives, id],
-    }));
+  function openNewSchedulePayment() {
+    if (!client || !isDetail(client)) return;
+    const items = [...client.payment_schedule].sort((a, b) => a.month_number - b.month_number);
+    const last = items[items.length - 1];
+    setScheduleEditorError(null);
+    setScheduleEditor({
+      mode: "create",
+      itemId: null,
+      monthNumber: (last?.month_number ?? 0) + 1,
+      paidAmount: 0,
+      amount: last ? formatAmountInput(last.planned_amount) : "15000",
+      dueDate: last
+        ? addOneMonth(last.due_date)
+        : client.installment_plan?.start_date ||
+          client.contract_date ||
+          new Date().toISOString().slice(0, 10),
+      redistribute: false,
+    });
+  }
+
+  async function handleSaveScheduleEditor() {
+    if (!scheduleEditor || !client || !isDetail(client) || !client.installment_plan) return;
+    const amountError = validatePositiveAmount(scheduleEditor.amount, { label: "Сумма" });
+    if (amountError) {
+      setScheduleEditorError(amountError);
+      return;
+    }
+    if (!scheduleEditor.dueDate) {
+      setScheduleEditorError("Укажите дату платежа");
+      return;
+    }
+
+    setScheduleEditorSaving(true);
+    setScheduleEditorError(null);
+    try {
+      if (scheduleEditor.mode === "create") {
+        await scheduleApi.addMonth(client.id, client.installment_plan.id, {
+          planned_amount: Number(scheduleEditor.amount).toFixed(2),
+          due_date: scheduleEditor.dueDate,
+        });
+        showToast("Платёж добавлен в график");
+      } else if (scheduleEditor.itemId) {
+        const item = client.payment_schedule.find((row) => row.id === scheduleEditor.itemId);
+        if (!item) return;
+        const amountCents = Math.round(Number(scheduleEditor.amount) * 100);
+        const currentCents = Math.round(Number(item.planned_amount) * 100);
+        const payload: {
+          planned_amount?: string;
+          due_date?: string;
+          redistribute_remaining?: boolean;
+        } = {};
+        if (amountCents !== currentCents || scheduleEditor.redistribute) {
+          payload.planned_amount = (amountCents / 100).toFixed(2);
+        }
+        if (scheduleEditor.dueDate !== item.due_date) {
+          payload.due_date = scheduleEditor.dueDate;
+        }
+        if (scheduleEditor.redistribute) {
+          payload.redistribute_remaining = true;
+        }
+        if (!payload.planned_amount && !payload.due_date) {
+          setScheduleEditor(null);
+          return;
+        }
+        await scheduleApi.update(scheduleEditor.itemId, payload);
+        showToast(
+          scheduleEditor.redistribute
+            ? "Платёж сохранён, оставшиеся суммы пересчитаны"
+            : payload.due_date
+              ? "Платёж сохранён, следующие даты перестроены"
+              : "Платёж сохранён",
+        );
+      }
+      setScheduleEditor(null);
+      setScheduleDraft((current) => ({ ...current, edits: {} }));
+      await refreshClient();
+    } catch (error) {
+      const message = error instanceof ApiRequestError ? error.message : "Не удалось сохранить платёж";
+      setScheduleEditorError(message);
+    } finally {
+      setScheduleEditorSaving(false);
+    }
   }
 
   function handleRemovePendingAdd(tempId: string) {
@@ -2093,6 +2512,19 @@ export default function ClientDetailPage() {
       {toast && (
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       )}
+      {scheduleEditor ? (
+        <SchedulePaymentModal
+          editor={scheduleEditor}
+          schedule={schedule}
+          saving={scheduleEditorSaving}
+          error={scheduleEditorError}
+          onChange={setScheduleEditor}
+          onClose={() => {
+            if (!scheduleEditorSaving) setScheduleEditor(null);
+          }}
+          onSubmit={() => void handleSaveScheduleEditor()}
+        />
+      ) : null}
       <PageHeader
         title={formatShortName(client.full_name)}
         subtitle={`${statusLabel(client.status)} · ${engagementStageLabel(client.engagement_stage)}`}
@@ -3110,9 +3542,9 @@ export default function ClientDetailPage() {
               canEditSchedule
                 ? canEditContractTotal
                   ? isManualInstallment
-                    ? "Задайте сумму договора и месяцы. Если сдвинуть дату любого месяца, следующие пересчитаются от неё"
-                    : "1-й месяц = дата договора. Если сдвинуть дату любого месяца, следующие пересчитаются от неё"
-                  : "Можно править суммы, даты и месяцы. Сдвиг одной даты переносит следующие. Оплаты вносит руководитель"
+                    ? "Нажмите платёж, чтобы изменить сумму или дату. Следующие даты сразу перестроятся по порядку"
+                    : "1-й месяц = дата договора. Изменение даты сдвигает следующие месяцы на 30-е"
+                  : "Сумму и дату меняйте во всплывающем окне. Сдвиг даты переносит следующие платежи"
                 : "Раскройте, чтобы посмотреть помесячный график"
             }
             badge={
@@ -3164,8 +3596,8 @@ export default function ClientDetailPage() {
             ) : null}
             {canEditSchedule && detail?.installment_plan ? (
               <div className="mb-2 flex justify-end">
-                <Button type="button" variant="secondary" onClick={handleAddPendingMonth}>
-                  + Добавить месяц
+                <Button type="button" variant="secondary" onClick={openNewSchedulePayment}>
+                  + Добавить платёж
                 </Button>
               </div>
             ) : null}
@@ -3222,15 +3654,15 @@ export default function ClientDetailPage() {
             {schedule.length === 0 && scheduleDraft.pendingAdds.length === 0 ? (
               <EmptyState>
                 {canEditContractTotal
-                  ? "График не сформирован. Постройте автоматически по сумме долга или нажмите «+ Добавить месяц»."
+                  ? "График не сформирован. Постройте автоматически по сумме долга или нажмите «+ Добавить платёж»."
                   : canEditSchedule
-                    ? "График не сформирован. Нажмите «+ Добавить месяц»."
+                    ? "График не сформирован. Нажмите «+ Добавить платёж»."
                     : "График не сформирован"}
               </EmptyState>
             ) : (
               <>
                 <div className="desktop-only overflow-x-auto">
-                <table className="data-table text-xs">
+                <table className="data-table">
                   <thead>
                     <tr>
                       <th className="w-8">#</th>
@@ -3238,8 +3670,8 @@ export default function ClientDetailPage() {
                       <th className="w-[108px] text-right">План</th>
                       <th className="w-[108px] text-right">Опл./ост.</th>
                       <th className="w-24">Статус</th>
-                      <th className="min-w-[140px]">Примечание</th>
-                      {scheduleHasActions && <th className="w-32">Действия</th>}
+                      <th>Примечание</th>
+                      {scheduleHasActions && <th className="text-right">Действия</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -3273,12 +3705,25 @@ export default function ClientDetailPage() {
                           </td>
                           <td data-label="Дата">
                             {canEditSchedule && !markedForDelete ? (
-                              <Input
-                                type="date"
-                                className="max-w-[142px] py-0.5"
-                                value={editValues.due_date}
-                                onChange={(e) => handleScheduleDueDateChange(item.id, e.target.value)}
-                              />
+                              <button
+                                type="button"
+                                className="interactive whitespace-nowrap rounded px-0.5 text-left hover:bg-surface-muted"
+                                title={
+                                  item.deferral_comment
+                                    ? `Изменить платёж. ${item.deferral_comment}`
+                                    : "Изменить платёж"
+                                }
+                                onClick={() => openScheduleEditor(item)}
+                              >
+                                {formatDate(
+                                  editValues.due_date !== item.due_date
+                                    ? editValues.due_date
+                                    : effectiveDueDate(item),
+                                )}
+                                {item.deferred_until ? (
+                                  <span className="ml-1 text-[11px] text-status-warning-text">отср.</span>
+                                ) : null}
+                              </button>
                             ) : (
                               <div className="leading-tight">
                                 <p>{formatDate(effectiveDueDate(item))}</p>
@@ -3297,82 +3742,69 @@ export default function ClientDetailPage() {
                           </td>
                           <td data-label="План" className="text-right">
                             {canEditSchedule && !markedForDelete ? (
-                              <AmountInput
-                                className="w-[100px] py-0.5 text-right tabular-nums"
-                                value={formatAmountInput(editValues.planned_amount)}
-                                onValueChange={(amount) =>
-                                  setScheduleDraft((current) => ({
-                                    ...current,
-                                    edits: {
-                                      ...current.edits,
-                                      [item.id]: {
-                                        ...editValues,
-                                        planned_amount: amount,
-                                      },
-                                    },
-                                  }))
-                                }
-                              />
+                              <button
+                                type="button"
+                                className="interactive ml-auto block rounded px-1 py-0.5 tabular-nums hover:bg-surface-muted"
+                                title="Изменить платёж"
+                                onClick={() => openScheduleEditor(item)}
+                              >
+                                {formatMoney(editValues.planned_amount)}
+                              </button>
                             ) : (
                               <span className="whitespace-nowrap tabular-nums">
                                 {formatMoney(item.planned_amount)}
                               </span>
                             )}
                           </td>
-                          <td data-label="Оплачено / остаток" className="text-right tabular-nums leading-tight">
-                            <p className="whitespace-nowrap">{formatMoney(item.paid_amount)}</p>
-                            <p className={cn("whitespace-nowrap", rest > 0 ? "text-muted" : "text-status-success-text")}>
-                              {formatMoney(rest)}
-                            </p>
+                          <td data-label="Оплачено / остаток" className="whitespace-nowrap text-right tabular-nums leading-tight">
+                            <span>{formatMoney(item.paid_amount)}</span>
+                            <span className={cn("ml-1.5 text-[11px]", rest > 0 ? "text-muted" : "text-status-success-text")}>
+                              / {formatMoney(rest)}
+                            </span>
                           </td>
-                          <td data-label="Статус">
+                          <td data-label="Статус" className="whitespace-nowrap">
                             <Badge tone={scheduleTone(item.status)}>
                               {statusLabel(item.status)}
                             </Badge>
                             {(item.overdue_waived || markedForWaive) && (
-                              <p className="mt-0.5 text-[11px] text-muted">
-                                {markedForWaive ? "Снятие проср." : "Проср. снята"}
-                              </p>
-                            )}
-                            {item.deferred_until && !item.deferral_comment && (
-                              <p className="mt-0.5 text-[11px] text-status-warning-text">
-                                до {formatDate(item.deferred_until)}
-                              </p>
+                              <span className="ml-1 text-[11px] text-muted">
+                                {markedForWaive ? "снятие" : "снята"}
+                              </span>
                             )}
                           </td>
-                          <td data-label="Примечание">
+                          <td data-label="Примечание" className="max-w-[220px]">
                             {canCollectOverdues ? (
                               <button
                                 type="button"
                                 className={cn(
-                                  "interactive w-full rounded px-1 py-0.5 text-left leading-snug",
+                                  "interactive block w-full truncate rounded px-0.5 text-left",
                                   noteText
                                     ? "text-foreground hover:bg-surface-muted"
-                                    : "text-muted hover:bg-surface-muted hover:text-foreground",
+                                    : "italic text-muted hover:bg-surface-muted hover:text-foreground",
                                   notePanelId === item.id && "bg-brand-50 ring-1 ring-brand-200",
                                 )}
-                                title={noteText || "Добавить примечание"}
+                                title={
+                                  [
+                                    noteText,
+                                    item.last_call_result
+                                      ? collectionCallResultLabel(item.last_call_result)
+                                      : "",
+                                    item.promised_pay_date
+                                      ? `обещал ${formatDate(item.promised_pay_date)}`
+                                      : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ") || "Добавить примечание"
+                                }
                                 onClick={() => toggleNotePanel(item)}
                               >
-                                {noteText ? (
-                                  <span className="line-clamp-2 whitespace-pre-wrap">{noteText}</span>
-                                ) : (
-                                  <span className="italic">+ примечание</span>
-                                )}
-                                {item.last_call_result || item.promised_pay_date ? (
-                                  <span className="mt-0.5 block text-[11px] text-muted">
-                                    {item.last_call_result
-                                      ? collectionCallResultLabel(item.last_call_result)
-                                      : null}
-                                    {item.last_call_result && item.promised_pay_date ? " · " : null}
-                                    {item.promised_pay_date
-                                      ? `обещал ${formatDate(item.promised_pay_date)}`
-                                      : null}
-                                  </span>
-                                ) : null}
+                                {noteText || "+ примечание"}
+                                {item.promised_pay_date
+                                  ? ` · обещал ${formatDate(item.promised_pay_date)}`
+                                  : ""}
                               </button>
                             ) : noteText ? (
-                              <p className="line-clamp-2 whitespace-pre-wrap leading-snug text-foreground" title={noteText}>
+                              <p className="truncate text-foreground" title={noteText}>
                                 {noteText}
                               </p>
                             ) : (
@@ -3417,7 +3849,18 @@ export default function ClientDetailPage() {
                                   </div>
                                 </div>
                               ) : (
-                                <div className="flex flex-wrap items-center justify-end gap-1">
+                                <div className="flex flex-nowrap items-center justify-end gap-1">
+                                  {canEditSchedule && !markedForDelete ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      className="px-2"
+                                      onClick={() => openScheduleEditor(item)}
+                                    >
+                                      Изменить
+                                    </Button>
+                                  ) : null}
                                   {canRecordSchedulePayment && rest > 0 && !markedForDelete ? (
                                     <Button
                                       type="button"
@@ -3434,7 +3877,10 @@ export default function ClientDetailPage() {
                                     </span>
                                   ) : null}
                                   {scheduleRowHasMenu(item, rest, markedForDelete) ? (
-                                    <ActionMenu label={`Действия по ${item.month_number} месяцу`}>
+                                    <ActionMenu
+                                      size="sm"
+                                      label={`Действия по ${item.month_number} месяцу`}
+                                    >
                                       {canRecordSchedulePayment && rest > 0 && !markedForDelete ? (
                                         <ActionMenuItem onClick={() => startDefer(item)}>
                                           Отсрочить платёж
@@ -3706,10 +4152,23 @@ export default function ClientDetailPage() {
                         </div>
                       ) : null}
 
+                      <div className="mt-2 flex gap-2">
+                      {canEditSchedule && !markedForDelete ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => openScheduleEditor(item)}
+                        >
+                          Изменить
+                        </Button>
+                      ) : null}
                       {canRecordSchedulePayment && rest > 0 && !markedForDelete ? (
                         <Button
                           type="button"
-                          className="mt-3 w-full"
+                          size="sm"
+                          className="flex-1"
                           disabled={payingId === item.id}
                           onClick={() => handleQuickPay(item)}
                         >
@@ -3722,8 +4181,9 @@ export default function ClientDetailPage() {
                           Оплачено
                         </p>
                       ) : markedForDelete ? (
-                        <p className="mt-2 text-center text-xs text-muted">К удалению</p>
+                        <p className="mt-2 text-center text-xs font-medium text-muted">К удалению</p>
                       ) : null}
+                      </div>
                     </div>
                   );
                 })}

@@ -144,6 +144,7 @@ def update_payment_schedule(
     ensure_schedule_write_access(db, current_user, client_id)
 
     updates = payload.model_dump(exclude_unset=True)
+    redistribute = bool(updates.pop("redistribute_remaining", False))
     if not updates:
         raise HTTPException(status_code=422, detail="Нет данных для обновления")
 
@@ -154,6 +155,7 @@ def update_payment_schedule(
         schedule,
         planned_amount=updates.get("planned_amount"),
         due_date=updates.get("due_date"),
+        redistribute_remaining=redistribute,
     )
 
     if "planned_amount" in updates:

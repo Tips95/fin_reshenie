@@ -28,6 +28,36 @@ import { useAuth, getAuthErrorMessage } from "@/modules/auth/AuthProvider";
 type SortField = ClientListSortField;
 type SortDir = "asc" | "desc";
 
+function EditablePhone({
+  value,
+  allowEmpty = false,
+  disabled,
+  onSave,
+}: {
+  value: string;
+  allowEmpty?: boolean;
+  disabled?: boolean;
+  onSave: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  return (
+    <PhoneInput
+      allowEmpty={allowEmpty}
+      value={draft}
+      disabled={disabled}
+      onValueChange={setDraft}
+      onBlur={() => {
+        if (draft.trim() === value.trim()) return;
+        onSave(draft);
+      }}
+    />
+  );
+}
+
 const PROCEDURE_OPTIONS: Array<{ value: ProcedureStage; label: string }> = [
   { value: "contract_signed", label: "Договор" },
   { value: "deposit", label: "Депозит" },
@@ -869,7 +899,9 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                           >
                             {formatShortName(client.full_name)}
                           </p>
-                          <p className="mt-0.5 text-xs text-muted">{client.phone}</p>
+                          <p className="mt-0.5 text-xs text-muted">
+                            {client.phone}
+                          </p>
                         </div>
                         {/* Статус и просрочка стоят рядом: оба отвечают на вопрос
                             «всё ли в порядке с клиентом». */}
@@ -1042,7 +1074,24 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                         {formatShortName(client.full_name)}
                       </button>
                     </td>
-                    <td className="text-muted">{client.phone}</td>
+                    <td className="text-muted" onClick={(event) => event.stopPropagation()}>
+                      {canEdit && editMode ? (
+                        <EditablePhone
+                          value={client.phone}
+                          disabled={savingField === `${client.id}:phone`}
+                          onSave={(next) => {
+                            const error = validatePhone(next);
+                            if (error) {
+                              setUpdateError(error);
+                              return;
+                            }
+                            void handleClientUpdate(client.id, { phone: next.trim() }, "phone");
+                          }}
+                        />
+                      ) : (
+                        client.phone
+                      )}
+                    </td>
                     <td className="text-muted">
                       {canEdit && editMode ? (
                         <Input

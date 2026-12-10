@@ -45,6 +45,7 @@ class PaymentScheduleWaiveOverdue(BaseModel):
 class PaymentScheduleUpdate(BaseModel):
     planned_amount: Decimal | None = Field(default=None, gt=0, decimal_places=2)
     due_date: date | None = None
+    redistribute_remaining: bool = False
 
 
 class PaymentScheduleCreate(BaseModel):

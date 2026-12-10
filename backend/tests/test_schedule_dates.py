@@ -175,3 +175,95 @@ def test_adjusting_later_month_shifts_only_the_following_ones():
     assert month2.due_date == date(2026, 8, 4)
     assert month3.due_date == date(2026, 9, 30)
     assert client.contract_date == date(2026, 3, 10)
+
+
+def _editable_month(**kwargs):
+    data = {
+        "paid_amount": Decimal("0.00"),
+        "status": PaymentScheduleStatus.PENDING,
+        "paid_date": None,
+        "installment_plan_id": "plan",
+    }
+    data.update(kwargs)
+    return SimpleNamespace(**data)
+
+
+def test_redistribute_splits_the_remainder_evenly_and_keeps_the_total():
+    from unittest.mock import MagicMock
+
+    from fastapi import HTTPException
+
+    from app.services.schedule_management import update_schedule_item
+
+    plan = SimpleNamespace(id="plan", total_months=3, total_amount=Decimal("60000.00"))
+    month1 = _editable_month(
+        month_number=1,
+        due_date=date(2026, 3, 10),
+        planned_amount=Decimal("10000.00"),
+        installment_plan=plan,
+    )
+    month2 = _editable_month(
+        month_number=2,
+        due_date=date(2026, 4, 30),
+        planned_amount=Decimal("20000.00"),
+    )
+    month3 = _editable_month(
+        month_number=3,
+        due_date=date(2026, 5, 30),
+        planned_amount=Decimal("30000.00"),
+    )
+    db = MagicMock()
+    db.scalars.side_effect = [[month1, month2, month3], [month1, month2, month3]]
+
+    update_schedule_item(
+        db,
+        month1,
+        planned_amount=Decimal("15000.00"),
+        redistribute_remaining=True,
+    )
+
+    assert month1.planned_amount == Decimal("15000.00")
+    assert month2.planned_amount == Decimal("22500.00")
+    assert month3.planned_amount == Decimal("22500.00")
+    assert plan.total_amount == Decimal("60000.00")
+
+    paid_month = _editable_month(
+        month_number=2,
+        due_date=date(2026, 4, 30),
+        planned_amount=Decimal("20000.00"),
+        paid_amount=Decimal("20000.00"),
+        status=PaymentScheduleStatus.PAID,
+    )
+    open_month = _editable_month(
+        month_number=3,
+        due_date=date(2026, 5, 30),
+        planned_amount=Decimal("30000.00"),
+    )
+    month1.planned_amount = Decimal("10000.00")
+    plan.total_amount = Decimal("60000.00")
+    db.scalars.side_effect = [[month1, paid_month, open_month], [month1, paid_month, open_month]]
+
+    update_schedule_item(
+        db,
+        month1,
+        planned_amount=Decimal("15000.00"),
+        redistribute_remaining=True,
+    )
+
+    assert paid_month.planned_amount == Decimal("20000.00")
+    assert open_month.planned_amount == Decimal("25000.00")
+
+    month1.planned_amount = Decimal("10000.00")
+    db.scalars.side_effect = [[month1]]
+    try:
+        update_schedule_item(
+            db,
+            month1,
+            planned_amount=Decimal("12000.00"),
+            redistribute_remaining=True,
+        )
+    except HTTPException as exc:
+        assert exc.status_code == 422
+    else:
+        raise AssertionError("expected redistribution to fail without following months")
+    assert month1.planned_amount == Decimal("10000.00")

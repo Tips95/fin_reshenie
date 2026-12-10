@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useRouter } from "next/navigation";
 
 import { LoadingState } from "@/components/ui";
@@ -18,5 +18,9 @@ export default function OverduesPage() {
   }, [allowed, router, user]);
 
   if (!allowed) return <LoadingState text="Перенаправление..." />;
-  return <OverduesQueue />;
+  return (
+    <Suspense fallback={<LoadingState text="Загрузка просрочек..." />}>
+      <OverduesQueue />
+    </Suspense>
+  );
 }

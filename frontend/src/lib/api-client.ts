@@ -905,7 +905,10 @@ export const scheduleApi = {
       method: "POST",
       body: JSON.stringify(data ?? {}),
     }),
-  update: (scheduleId: string, data: { planned_amount?: string; due_date?: string }) =>
+  update: (
+    scheduleId: string,
+    data: { planned_amount?: string; due_date?: string; redistribute_remaining?: boolean },
+  ) =>
     apiFetch<PaymentScheduleItem>(`/payment-schedule/${scheduleId}`, {
       method: "PATCH",
       body: JSON.stringify(data),

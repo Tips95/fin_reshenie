@@ -82,7 +82,7 @@ export function MobileBottomNav({
                   className={cn(
                     "interactive flex items-center justify-between rounded-md px-3 py-2 text-sm font-medium",
                     isActive(pathname, item.href)
-                      ? "bg-brand-gradient text-white shadow-brand"
+                      ? "bg-white/10 text-chrome-text shadow-[inset_2px_0_0_rgb(255_255_255/0.9)]"
                       : "text-chrome-text hover:bg-chrome-hover",
                   )}
                   onClick={() => setMenuOpen(false)}

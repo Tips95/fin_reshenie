@@ -121,6 +121,7 @@ export function PayoutTracking({
   markingPayeeId,
   onMarkLine,
   onMarkPayee,
+  part,
 }: {
   month: string;
   loading: boolean;
@@ -130,13 +131,18 @@ export function PayoutTracking({
   markingPayeeId: string | null;
   onMarkLine: (line: CivilShareLine, collected: boolean) => void;
   onMarkPayee: (payeeId: string, lines: CivilShareLine[], collected: boolean) => void;
+  part?: "civil" | "deposit";
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const monthLabel = formatMonthLabel(month);
   const history = [...(outflows?.history ?? [])].reverse();
 
+  const showCivil = part !== "deposit";
+  const showDeposit = part !== "civil";
+
   return (
     <>
+      {showCivil ? (
       <Panel
         id="civil-shares"
         dot="success"
@@ -259,7 +265,9 @@ export function PayoutTracking({
           <EmptyState>Не удалось загрузить доли по гражданским делам</EmptyState>
         )}
       </Panel>
+      ) : null}
 
+      {showDeposit ? (
       <Panel
         id="deposit-fin"
         dot="warning"
@@ -365,6 +373,7 @@ export function PayoutTracking({
           <EmptyState>Не удалось загрузить депозит и фин. управление</EmptyState>
         )}
       </Panel>
+      ) : null}
     </>
   );
 }

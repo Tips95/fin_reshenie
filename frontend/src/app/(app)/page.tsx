@@ -5,7 +5,6 @@ import Link from "next/link";
 
 import {
   AmountInput,
-  Badge,
   Button,
   Input,
   LoadingState,
@@ -14,16 +13,14 @@ import {
   PageHeader,
   Panel,
 } from "@/components/ui";
-import { ApiRequestError, dashboardApi, exportsApi } from "@/lib/api-client";
+import { ApiRequestError, dashboardApi } from "@/lib/api-client";
 import {
   formatAmountInput,
-  formatDate,
   formatMoney,
   formatMonthLabel,
   formatShortName,
 } from "@/lib/format";
 import type {
-  DashboardOverdueClientItem,
   DashboardSummary,
   DocumentCollectionBreakdown,
   MandatoryPaymentBreakdown,
@@ -186,7 +183,6 @@ function OfficeDashboard() {
   const [month, setMonth] = useState(currentMonth);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [exportingOverdue, setExportingOverdue] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [cashDraft, setCashDraft] = useState("");
   const [cashActualDraft, setCashActualDraft] = useState("");
@@ -270,7 +266,6 @@ function OfficeDashboard() {
     void load();
   }, [load]);
 
-  const overdueClients = summary?.overdue_clients_preview ?? [];
   const openTasksCount = summary?.open_tasks_count ?? 0;
   const cashOutThisMonth =
     Number(summary?.mandatory_paid_this_month?.total ?? 0) +
@@ -355,45 +350,34 @@ function OfficeDashboard() {
         )}
 
         {showOrgFinance ? (
-          <div className="space-y-2">
-            <MetricStrip columns={4}>
-              <Metric
-                label="Сейчас в кассе"
-                value={formatMoney(summary.cash_on_hand)}
-                tone={cashPositive ? "success" : "danger"}
-                hint={
-                  summary.cash_opening_is_set
-                    ? "Начало месяца плюс поступления минус выплаты"
-                    : "Остаток на начало не задан — в разделе «Финансы»"
-                }
-              />
-              <Metric
-                label="Ещё должны по графикам"
-                value={formatMoney(summary.total_remainder)}
-                tone="brand"
-                hint={`Вся непогашенная сумма. Из неё просрочено ${formatMoney(summary.overdue_amount)}`}
-              />
-              <Metric
-                label="К получению до конца месяца"
-                value={formatMoney(summary.collectable_by_month_end)}
-                tone="brand"
-                hint={
-                  summary.is_current_month
-                    ? `Просрочка ${formatMoney(summary.overdue_amount)} + сроки месяца ${formatMoney(summary.expected_this_month)}`
-                    : `Только сроки выбранного месяца ${formatMoney(summary.expected_this_month)}`
-                }
-              />
-              <Metric
-                label="Прибыль за месяц"
-                value={formatMoney(summary.net_profit_this_month)}
-                tone={profitPositive ? "success" : "danger"}
-                hint="Рассрочка и сбор минус обязательные и расходы"
-              />
-            </MetricStrip>
-            <p className="type-hint">
-              «К получению» — если закроют всю просрочку и внесут платежи этого месяца. «Ещё должны» шире: там ещё будущие месяцы.
-            </p>
-          </div>
+          <MetricStrip columns={4}>
+            <Metric
+              label="Сейчас в кассе"
+              value={formatMoney(summary.cash_on_hand)}
+              tone={cashPositive ? "success" : "danger"}
+              hint={
+                summary.cash_opening_is_set
+                  ? "Начало месяца плюс поступления минус выплаты"
+                  : "Остаток на начало не задан"
+              }
+            />
+            <Metric
+              label="Прибыль за месяц"
+              value={formatMoney(summary.net_profit_this_month)}
+              tone={profitPositive ? "success" : "danger"}
+              hint="Рассрочка и сбор минус обязательные и расходы"
+            />
+            <Metric
+              label="Ещё должны по графикам"
+              value={formatMoney(summary.total_remainder)}
+              hint={`Просрочено ${formatMoney(summary.overdue_amount)} · ${summary.clients_overdue} клиентов`}
+            />
+            <Metric
+              label="К получению до конца месяца"
+              value={formatMoney(summary.collectable_by_month_end)}
+              hint={`Просрочка ${formatMoney(summary.overdue_amount)} + сроки месяца ${formatMoney(summary.expected_this_month)}`}
+            />
+          </MetricStrip>
         ) : (
           <MetricStrip columns={4}>
             <Metric label="Всего клиентов" value={summary.clients_total} tone="brand" />
@@ -422,121 +406,6 @@ function OfficeDashboard() {
         />
       ) : null}
 
-      {canEditClients && (
-        <Panel
-          id="dash-overdue"
-          dot="danger"
-          title={
-            <>
-              Клиенты с просрочкой
-              {overdueClients.length > 0 ? (
-                <Badge tone="danger">{summary.clients_overdue}</Badge>
-              ) : null}
-            </>
-          }
-          action={
-            <>
-              <Button
-                variant="secondary"
-                disabled={exportingOverdue}
-                onClick={async () => {
-                  setExportingOverdue(true);
-                  try {
-                    await exportsApi.overdueClients();
-                  } finally {
-                    setExportingOverdue(false);
-                  }
-                }}
-              >
-                {exportingOverdue ? "Выгрузка..." : "Excel"}
-              </Button>
-              <Link href="/overdues" className={PANEL_LINK}>
-                Все
-              </Link>
-            </>
-          }
-        >
-          {overdueClients.length === 0 ? (
-            <p className="alert-success">Просроченных платежей нет.</p>
-          ) : (
-            <>
-              <div className="desktop-only overflow-x-auto rounded-lg border border-border">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>ФИО</th>
-                      <th>Телефон</th>
-                      <th className="text-right">Долг</th>
-                      <th>Дни</th>
-                      <th>Обещал</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {overdueClients.map((client: DashboardOverdueClientItem) => (
-                      <tr key={client.id}>
-                        <td>
-                          <Link href={`/clients/${client.id}?tab=payments`} className="link-brand">
-                            {formatShortName(client.full_name)}
-                          </Link>
-                        </td>
-                        <td className="tabular text-muted">
-                          <a href={`tel:${client.phone}`} className="link-brand">
-                            {client.phone}
-                          </a>
-                        </td>
-                        <td className="tabular text-right font-medium text-foreground">
-                          {formatMoney(client.overdue_amount ?? "0")}
-                        </td>
-                        <td>
-                          <Badge tone="danger">{client.overdue_days ?? "—"} дн.</Badge>
-                        </td>
-                        <td className="tabular text-muted">
-                          {client.promised_pay_date ? formatDate(client.promised_pay_date) : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="mobile-only space-y-2">
-                {overdueClients.map((client: DashboardOverdueClientItem) => (
-                  <Link
-                    key={client.id}
-                    href={`/clients/${client.id}?tab=payments`}
-                    className="row-card row-card-overdue block"
-                  >
-                    <div className="row-card-head">
-                      <span className="text-sm font-semibold text-foreground">
-                        {formatShortName(client.full_name)}
-                      </span>
-                      <Badge tone="danger">{client.overdue_days ?? "—"} дн.</Badge>
-                    </div>
-                    <div className="row-card-grid">
-                      <div>
-                        <p className="row-card-label">Телефон</p>
-                        <p className="row-card-value">{client.phone}</p>
-                      </div>
-                      <div>
-                        <p className="row-card-label">Долг</p>
-                        <p className="row-card-value">
-                          {formatMoney(client.overdue_amount ?? "0")}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="row-card-label">Обещал</p>
-                        <p className="row-card-value">
-                          {client.promised_pay_date ? formatDate(client.promised_pay_date) : "—"}
-                        </p>
-                      </div>
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            </>
-          )}
-        </Panel>
-      )}
       {showOrgFinance && (
         <>
           <div className="flex items-center justify-between gap-3">
