@@ -1481,47 +1481,6 @@ export default function ClientDetailPage() {
     }
   }
 
-  function handleAddPendingMonth() {
-    const detailData = isDetail(client) ? client : null;
-    const scheduleItems = detailData?.payment_schedule ?? [];
-    const visible = scheduleItems.filter((item) => !scheduleDraft.pendingDeletes.includes(item.id));
-    const lastExisting = visible[visible.length - 1];
-    const lastAdd = scheduleDraft.pendingAdds[scheduleDraft.pendingAdds.length - 1];
-
-    let due_date: string;
-    let planned_amount: string;
-
-    if (lastAdd) {
-      due_date = addOneMonth(lastAdd.due_date);
-      planned_amount = lastAdd.planned_amount;
-    } else if (lastExisting) {
-      const edited = getScheduleEditValues(lastExisting, scheduleDraft.edits);
-      due_date = addOneMonth(edited.due_date);
-      planned_amount = edited.planned_amount;
-    } else if (detailData?.installment_plan) {
-      due_date = detailData.installment_plan.start_date;
-      planned_amount = "15000.00";
-    } else if (client?.contract_date) {
-      due_date = client.contract_date;
-      planned_amount = "15000.00";
-    } else {
-      due_date = new Date().toISOString().slice(0, 10);
-      planned_amount = "15000.00";
-    }
-
-    setScheduleDraft((current) => ({
-      ...current,
-      pendingAdds: [
-        ...current.pendingAdds,
-        {
-          tempId: crypto.randomUUID(),
-          planned_amount,
-          due_date,
-        },
-      ],
-    }));
-  }
-
   async function handleToggleScheduleDelete(id: string) {
     if (!client || !isDetail(client)) return;
     const item = client.payment_schedule.find((row) => row.id === id);
