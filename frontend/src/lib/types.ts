@@ -82,6 +82,7 @@ export interface User {
   role: UserRole;
   is_active: boolean;
   is_agent_curator?: boolean;
+  in_lead_rotation?: boolean;
   telegram?: string | null;
   created_at?: string;
 }
@@ -783,6 +784,7 @@ export interface QuestionnaireBrief {
   followup_by_id?: string | null;
   brought_by_id?: string | null;
   followup_requested_at?: string | null;
+  pool_intake?: boolean;
   notes: string | null;
   assigned_manager_id: string | null;
   assigned_manager_name: string | null;

@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.time import local_day_bounds, local_today, to_local_date
 from app.models.client import (
     CALL_CENTER_BROUGHT_FEE,
+    CALL_CENTER_POOL_CLIENT_FEE,
+    CALL_CENTER_POOL_CONTRACT_FEE,
     CIVIL_CALL_CENTER_SHARE,
     Client,
 )
@@ -34,6 +36,8 @@ from app.models.user import User
 from app.schemas.questionnaire import (
     DeskLeadCreate,
     DeskLeadUpdate,
+    PoolLeadCreate,
+    PoolLeadTransfer,
     LeadCountsByDayResponse,
     LeadDayCountManager,
     LeadDayCountRow,
@@ -665,6 +669,208 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
+POOL_ASSIGN_ROLES = (UserRole.MANAGER, UserRole.HEAD_MANAGER)
+
+
+def next_pool_assignee(db: Session, organization_id: UUID) -> User:
+    """Следующий в раздаче: меньше всего открытых лидов, при равенстве — по имени."""
+    people = list(
+        db.scalars(
+            select(User).where(
+                User.organization_id == organization_id,
+                User.deleted_at.is_(None),
+                User.is_active.is_(True),
+                User.role.in_(POOL_ASSIGN_ROLES),
+                User.in_lead_rotation.is_(True),
+            )
+        )
+    )
+    if not people:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Нет менеджеров в раздаче. Руководитель включает их в разделе «Команда».",
+        )
+    counts = {
+        manager_id: count
+        for manager_id, count in db.execute(
+            select(ClientQuestionnaire.assigned_manager_id, func.count())
+            .where(
+                ClientQuestionnaire.organization_id == organization_id,
+                ClientQuestionnaire.pool_intake.is_(True),
+                ClientQuestionnaire.lead_status.notin_(
+                    (LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED)
+                ),
+                ClientQuestionnaire.assigned_manager_id.is_not(None),
+            )
+            .group_by(ClientQuestionnaire.assigned_manager_id)
+        )
+    }
+    people.sort(
+        key=lambda person: (
+            counts.get(person.id, 0),
+            person.full_name.casefold(),
+            str(person.id),
+        )
+    )
+    return people[0]
+
+
+def create_pool_lead(db: Session, user: User, payload: PoolLeadCreate) -> ClientQuestionnaire:
+    """Колл-центр пишет телефон, имя и заметку. Менеджера назначает раздача."""
+    _ensure_operator(user)
+    phone = _desk_phone(payload.phone)
+    try:
+        name = validate_full_name(payload.full_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    note = payload.note.strip()
+    existing = find_existing_questionnaire_by_phone(
+        db,
+        organization_id=user.organization_id,
+        phone=phone,
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_questionnaire_payload(existing, user),
+        )
+    assignee = next_pool_assignee(db, user.organization_id)
+    item = ClientQuestionnaire(
+        organization_id=user.organization_id,
+        created_by_id=user.id,
+        assigned_manager_id=assignee.id,
+        lead_status=LeadStatus.NEW,
+        full_name=name,
+        phone=phone,
+        notes=note,
+        filled_date=local_today(),
+        pool_intake=True,
+        debts=empty_debts(),
+        assets=empty_assets(),
+        documents=empty_documents(),
+    )
+    db.add(item)
+    db.flush()
+    notify(
+        db,
+        recipient_ids=(assignee.id,),
+        organization_id=item.organization_id,
+        kind="pool_lead",
+        title=f"Новый лид: {item.full_name}",
+        body=note,
+        link="/leads",
+        questionnaire_id=item.id,
+        actor=user,
+    )
+    log_audit(
+        db,
+        user=user,
+        entity_type="client_questionnaire",
+        entity_id=item.id,
+        action=AuditAction.CREATE,
+        field_name="pool_intake",
+        new_value=assignee.full_name,
+    )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def list_pool_leads(db: Session, user: User) -> list[ClientQuestionnaire]:
+    if user.role not in {
+        UserRole.OPERATOR,
+        UserRole.MANAGER,
+        UserRole.HEAD_MANAGER,
+        UserRole.OWNER,
+    }:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к лидам")
+    stmt = (
+        select(ClientQuestionnaire)
+        .options(*_questionnaire_load_options())
+        .where(
+            ClientQuestionnaire.organization_id == user.organization_id,
+            ClientQuestionnaire.pool_intake.is_(True),
+            ClientQuestionnaire.lead_status != LeadStatus.UNQUALIFIED,
+        )
+        .order_by(ClientQuestionnaire.created_at.desc())
+    )
+    if user.role == UserRole.OPERATOR:
+        stmt = stmt.where(ClientQuestionnaire.created_by_id == user.id)
+    elif user.role in (UserRole.MANAGER, UserRole.HEAD_MANAGER):
+        stmt = stmt.where(ClientQuestionnaire.assigned_manager_id == user.id)
+    return list(db.scalars(stmt).all())
+
+
+def transfer_pool_lead(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: PoolLeadTransfer,
+) -> ClientQuestionnaire:
+    if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Передать лид может менеджер или руководитель",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    if not item.pool_intake:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Передать можно только лид из раздачи",
+        )
+    if item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Этот лид уже закрыт",
+        )
+    if user.role == UserRole.MANAGER and item.assigned_manager_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Этот лид закреплён за другим менеджером",
+        )
+    target_role = UserRole.OWNER if payload.target == "owner" else UserRole.HEAD_MANAGER
+    recipient = db.scalar(
+        select(User)
+        .where(
+            User.organization_id == user.organization_id,
+            User.deleted_at.is_(None),
+            User.is_active.is_(True),
+            User.role == target_role,
+        )
+        .order_by(User.full_name.asc())
+    )
+    if recipient is None:
+        missing = "руководителя" if payload.target == "owner" else "начальника отдела"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Нет активного {missing}",
+        )
+    item.assigned_manager_id = recipient.id
+    item.lead_status = LeadStatus.IN_PROGRESS
+    notify(
+        db,
+        recipient_ids=(recipient.id,),
+        organization_id=item.organization_id,
+        kind="pool_lead",
+        title=f"Вам передали лид: {item.full_name}",
+        body=item.notes,
+        link="/leads",
+        questionnaire_id=item.id,
+        actor=user,
+        collapse=True,
+    )
+    log_audit(
+        db,
+        user=user,
+        entity_type="client_questionnaire",
+        entity_id=item.id,
+        action=AuditAction.UPDATE,
+        field_name="assigned_manager_id",
+        new_value=recipient.full_name,
+    )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
 def update_desk_lead(
     db: Session,
     user: User,
@@ -907,9 +1113,44 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
         row.id: row.full_name
         for row in db.scalars(select(User).where(User.id.in_(operator_ids))).all()
     } if operator_ids else {}
+    pool_client_ids = set(
+        db.scalars(
+            select(ClientQuestionnaire.client_id).where(
+                ClientQuestionnaire.organization_id == user.organization_id,
+                ClientQuestionnaire.pool_intake.is_(True),
+                ClientQuestionnaire.client_id.is_not(None),
+            )
+        )
+    )
     items: list[CallCenterPayoutItem] = []
     total = Decimal("0.00")
     for client in clients:
+        operator_name = operator_names.get(client.brought_by_id)
+        if client.id in pool_client_ids:
+            total += CALL_CENTER_POOL_CLIENT_FEE
+            items.append(
+                CallCenterPayoutItem(
+                    kind="pool_client",
+                    title=client.full_name,
+                    happened_on=client.contract_date,
+                    amount=CALL_CENTER_POOL_CLIENT_FEE,
+                    ready=True,
+                    operator_name=operator_name,
+                )
+            )
+            if client.engagement_stage == EngagementStage.BANKRUPTCY:
+                total += CALL_CENTER_POOL_CONTRACT_FEE
+                items.append(
+                    CallCenterPayoutItem(
+                        kind="pool_contract",
+                        title=client.full_name,
+                        happened_on=client.contract_date,
+                        amount=CALL_CENTER_POOL_CONTRACT_FEE,
+                        ready=True,
+                        operator_name=operator_name,
+                    )
+                )
+            continue
         ready = client.engagement_stage == EngagementStage.BANKRUPTCY
         if ready:
             total += CALL_CENTER_BROUGHT_FEE
@@ -920,7 +1161,7 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
                 happened_on=client.contract_date,
                 amount=CALL_CENTER_BROUGHT_FEE,
                 ready=ready,
-                operator_name=operator_names.get(client.brought_by_id),
+                operator_name=operator_name,
             )
         )
     for case in cases:
@@ -1120,6 +1361,10 @@ def create_client_from_questionnaire(
         assigned_manager_id = user.id
     else:
         assigned_manager_id = item.assigned_manager_id
+    if item.pool_intake and item.brought_by_id is None and item.created_by_id is not None:
+        item.brought_by_id = item.created_by_id
+    if item.pool_intake and item.showed_at is None:
+        item.showed_at = datetime.now(timezone.utc)
     client = Client(
         organization_id=user.organization_id,
         assigned_manager_id=assigned_manager_id,
@@ -1748,6 +1993,7 @@ def to_questionnaire_response(item: ClientQuestionnaire) -> QuestionnaireRespons
         followup_by_id=item.followup_by_id,
         brought_by_id=item.brought_by_id,
         followup_requested_at=item.followup_requested_at,
+        pool_intake=bool(item.pool_intake),
         assigned_manager_id=item.assigned_manager_id,
         assigned_manager_name=(
             item.assigned_manager.full_name if item.assigned_manager is not None else None

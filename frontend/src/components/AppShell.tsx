@@ -37,6 +37,14 @@ const navItems = [
     group: "work",
   },
   {
+    href: "/leads",
+    label: "Лиды",
+    icon: "▹",
+    shortLabel: "Лиды",
+    roles: ["owner", "manager", "head_manager"],
+    group: "work",
+  },
+  {
     href: "/questionnaires",
     label: "Лиды и анкеты",
     icon: "▤",
@@ -162,6 +170,7 @@ function pageTitle(pathname: string): string {
   if (pathname.startsWith("/clients/collection")) return "Сбор документов";
   if (pathname.startsWith("/clients/contracts")) return "Договоры";
   if (pathname.startsWith("/clients/")) return "Карточка клиента";
+  if (pathname.startsWith("/leads")) return "Лиды";
   if (pathname.startsWith("/clients")) return "Клиенты";
   if (pathname.startsWith("/analytics")) return "Аналитика";
   if (pathname.startsWith("/tasks")) return "Задачи";
@@ -231,7 +240,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           : isCollectionStaff(user)
             ? ["/questionnaires", "/clients/collection", "/clients/contracts"]
             : canWorkOverdues(user)
-              ? ["/", "/overdues", "/questionnaires", "/clients/contracts"]
+              ? ["/", "/leads", "/overdues", "/clients/contracts"]
               : ["/", "/questionnaires", "/questionnaires/stats", "/clients/contracts"]
   ).filter((href) => visibleNav.some((item) => item.href === href));
 

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -106,6 +107,10 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     # Менеджер передал лид на дожим. Колл-центр видит его отдельной очередью.
     followup_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # Короткий лид колл-центра: телефон, имя и заметка, сразу в раздачу менеджерам.
+    pool_intake: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     service_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)

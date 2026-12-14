@@ -244,6 +244,20 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
     }
   }
 
+  async function handleRotation(target: User) {
+    const next = target.in_lead_rotation === false;
+    setError(null);
+    setSavingId(target.id);
+    try {
+      const updated = await usersApi.update(target.id, { in_lead_rotation: next });
+      setUsers((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Не удалось изменить раздачу");
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   async function handleDeactivate(target: User) {
     if (!window.confirm(`Деактивировать пользователя «${target.full_name}»?`)) return;
     setError(null);
@@ -553,6 +567,20 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                         <div className="flex flex-wrap justify-end gap-1 lg:justify-start">
                           <Badge tone={roleTone(item.role)}>{statusLabel(item.role)}</Badge>
                           {item.is_agent_curator ? <Badge>Куратор удалённых</Badge> : null}
+                          {(item.role === "manager" || item.role === "head_manager") && (
+                            <button
+                              type="button"
+                              disabled={savingId === item.id}
+                              onClick={() => void handleRotation(item)}
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                                item.in_lead_rotation === false
+                                  ? "bg-surface-muted text-muted"
+                                  : "bg-brand-50 text-brand-800"
+                              }`}
+                            >
+                              {item.in_lead_rotation === false ? "Не в раздаче" : "В раздаче"}
+                            </button>
+                          )}
                         </div>
                       </td>
                       <td data-label="Статус">

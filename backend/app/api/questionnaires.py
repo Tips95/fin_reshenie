@@ -15,6 +15,8 @@ from app.schemas.questionnaire import (
     CallCenterPayouts,
     DeskLeadCreate,
     DeskLeadUpdate,
+    PoolLeadCreate,
+    PoolLeadTransfer,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
     QuestionnaireBrief,
@@ -36,6 +38,7 @@ from app.services.questionnaires import (
     confirm_visit,
     create_client_from_questionnaire,
     create_desk_lead,
+    create_pool_lead,
     create_questionnaire,
     daily_lead_stats,
     delete_questionnaire,
@@ -43,6 +46,7 @@ from app.services.questionnaires import (
     get_organization_questionnaire,
     lead_counts_by_day,
     list_lead_managers,
+    list_pool_leads,
     list_questionnaires,
     log_questionnaire_call,
     mark_questionnaire_unqualified,
@@ -55,6 +59,7 @@ from app.services.questionnaires import (
     request_call_center_followup,
     set_questionnaire_appointment,
     to_questionnaire_response,
+    transfer_pool_lead,
     update_desk_lead,
     update_questionnaire,
 )
@@ -163,6 +168,24 @@ def get_call_center_payouts(
     db: Session = Depends(get_db),
 ) -> CallCenterPayouts:
     return call_center_payouts(db, current_user)
+
+
+@router.get("/pool", response_model=list[QuestionnaireBrief])
+def get_pool_leads(
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> list[QuestionnaireBrief]:
+    return [_to_brief(item) for item in list_pool_leads(db, current_user)]
+
+
+@router.post("/pool", response_model=QuestionnaireResponse, status_code=status.HTTP_201_CREATED)
+def post_pool_lead(
+    payload: PoolLeadCreate,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = create_pool_lead(db, current_user, payload)
+    return to_questionnaire_response(item)
 
 
 @router.post("/desk", response_model=QuestionnaireResponse, status_code=status.HTTP_201_CREATED)
@@ -321,6 +344,17 @@ def post_questionnaire_reopen(
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = reopen_questionnaire(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/transfer", response_model=QuestionnaireResponse)
+def post_pool_transfer(
+    questionnaire_id: UUID,
+    payload: PoolLeadTransfer,
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = transfer_pool_lead(db, current_user, questionnaire_id, payload)
     return to_questionnaire_response(item)
 
 

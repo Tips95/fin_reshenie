@@ -754,6 +754,17 @@ export const questionnairesApi = {
       body: JSON.stringify(data),
     }),
   remove: (id: string) => apiFetch<void>(`/questionnaires/${id}`, { method: "DELETE" }),
+  pool: () => apiFetch<QuestionnaireBrief[]>("/questionnaires/pool"),
+  createPool: (data: { phone: string; full_name: string; note: string }) =>
+    apiFetch<Questionnaire>("/questionnaires/pool", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  transferPool: (id: string, target: "owner" | "head_manager") =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/transfer`, {
+      method: "POST",
+      body: JSON.stringify({ target }),
+    }),
   createClient: (id: string, data?: { contract_date?: string }) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/create-client`, {
       method: "POST",

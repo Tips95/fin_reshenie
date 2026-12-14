@@ -184,6 +184,26 @@ class QuestionnaireAssignRequest(BaseModel):
 DeskDisposition = Literal["booked", "callback", "no_answer", "not_fit"]
 
 
+class PoolLeadCreate(BaseModel):
+    """Короткий лид колл-центра: телефон, фамилия и имя, заметка. Менеджера выбирает система."""
+
+    phone: str = Field(max_length=32)
+    full_name: str = Field(min_length=1, max_length=255)
+    note: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("full_name", "note")
+    @classmethod
+    def normalize_required(cls, value: str) -> str:
+        text = " ".join(value.strip().split())
+        if not text:
+            raise ValueError("Заполните поле")
+        return text
+
+
+class PoolLeadTransfer(BaseModel):
+    target: Literal["owner", "head_manager"]
+
+
 class DeskLeadCreate(BaseModel):
     """Карточка колл-центра после звонка: телефон, суть и исход. Анкета не заполняется."""
 
@@ -362,6 +382,7 @@ class QuestionnaireBrief(BaseModel):
     followup_by_id: UUID | None = None
     brought_by_id: UUID | None = None
     followup_requested_at: datetime | None = None
+    pool_intake: bool = False
     notes: str | None = None
     assigned_manager_id: UUID | None = None
     assigned_manager_name: str | None = None

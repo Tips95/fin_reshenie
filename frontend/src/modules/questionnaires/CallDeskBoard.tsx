@@ -4,10 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { Button, EmptyState, Input, LoadingState, Modal, PageHeader, Toast } from "@/components/ui";
+import { Button, EmptyState, FormField, Input, LoadingState, Modal, PageHeader, PhoneInput, Toast } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { addDaysIsoDate, formatDate, formatMoney, todayIsoDate } from "@/lib/format";
-import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
+import { PHONE_PREFIX, formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
+import { validateFullName, validatePhone } from "@/lib/validation";
 import { canAssignLeads } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
@@ -41,7 +42,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   {
     id: "pay",
     label: "Выплаты",
-    hint: "3 000 ₽ с банкротства и 5% с гражданского после вашего дожима",
+    hint: "Новый лид: 500 ₽ когда стал клиентом и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ и 5% с гражданского",
   },
 ];
 
@@ -96,7 +97,7 @@ function isMine(item: QuestionnaireBrief, userId: string | undefined, mode: "ope
     // У руководителя — все лиды, которые колл-центр уже «забрал» на себя.
     return Boolean(item.followup_by_id);
   }
-  if (!userId) return false;
+  if (!userId || item.pool_intake) return false;
   return item.created_by_id === userId || item.followup_by_id === userId;
 }
 
@@ -125,6 +126,9 @@ export function CallDeskBoard({
     null,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [intake, setIntake] = useState({ full_name: "", phone: PHONE_PREFIX, note: "" });
+  const [intakeError, setIntakeError] = useState<string | null>(null);
+  const [intakeBusy, setIntakeBusy] = useState(false);
 
   function mergeItem(next: Questionnaire) {
     setItems((rows) => rows.map((row) => (row.id === next.id ? { ...row, ...next } : row)));
@@ -234,7 +238,7 @@ export function CallDeskBoard({
         subtitle={
           mode === "owner"
             ? "Очереди колл-центра: дожим, неявки и подтверждение визита."
-            : "Менеджер передал клиента кнопкой «Дожим» — вы обзваниваете и приглашаете. Если после вашего дожима человек пришёл и заключился: 3 000 ₽ с банкротства, 5% с гражданского."
+            : "Новый человек: телефон, фамилия и имя, короткая заметка — система сама отдаёт лид менеджеру. 500 ₽, когда его перевели на сбор, и ещё 1 000 ₽ с договора. Старый дожим по кнопке менеджера: 3 000 ₽ с банкротства и 5% с гражданского."
         }
         action={
           mode === "owner" ? undefined : (
@@ -244,6 +248,75 @@ export function CallDeskBoard({
           )
         }
       />
+
+      {mode === "operator" ? (
+        <form
+          className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const nameError = validateFullName(intake.full_name);
+            const phoneError = validatePhone(intake.phone);
+            const note = intake.note.trim();
+            if (nameError || phoneError || !note) {
+              setIntakeError(nameError || phoneError || "Напишите короткую информацию");
+              return;
+            }
+            setIntakeError(null);
+            setIntakeBusy(true);
+            void (async () => {
+              try {
+                const created = await questionnairesApi.createPool({
+                  full_name: intake.full_name.trim().replace(/\s+/g, " "),
+                  phone: intake.phone.trim(),
+                  note,
+                });
+                setIntake({ full_name: "", phone: PHONE_PREFIX, note: "" });
+                setToast({
+                  message: created.assigned_manager_name
+                    ? `Лид у ${created.assigned_manager_name}`
+                    : "Лид отдан в раздачу",
+                  tone: "success",
+                });
+              } catch (err) {
+                setIntakeError(err instanceof ApiRequestError ? err.message : "Не удалось отдать лид");
+              } finally {
+                setIntakeBusy(false);
+              }
+            })();
+          }}
+        >
+          <h2 className="text-sm font-semibold text-foreground">Новый лид</h2>
+          <p className="mt-0.5 text-xs text-muted">
+            Фамилия и имя, телефон и коротко, откуда человек. Менеджера выбирает система.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_180px_1.4fr_auto] sm:items-end">
+            <FormField label="Фамилия и имя">
+              <Input
+                value={intake.full_name}
+                autoComplete="off"
+                onChange={(event) => setIntake((row) => ({ ...row, full_name: event.target.value }))}
+              />
+            </FormField>
+            <FormField label="Телефон">
+              <PhoneInput
+                value={intake.phone}
+                onValueChange={(phone) => setIntake((row) => ({ ...row, phone }))}
+              />
+            </FormField>
+            <FormField label="Коротко">
+              <Input
+                value={intake.note}
+                placeholder="Откуда и что сказал"
+                onChange={(event) => setIntake((row) => ({ ...row, note: event.target.value }))}
+              />
+            </FormField>
+            <Button type="submit" disabled={intakeBusy}>
+              {intakeBusy ? "Отдаём..." : "Отдать в раздачу"}
+            </Button>
+          </div>
+          {intakeError ? <p className="mt-2 text-xs text-danger">{intakeError}</p> : null}
+        </form>
+      ) : null}
 
       <section className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4">
         <ol className="grid gap-2 text-xs text-muted sm:grid-cols-3">
@@ -474,7 +547,9 @@ function PayoutPanel({
         </h2>
         <p className="text-base font-semibold tabular-nums text-foreground">{formatMoney(payouts.total_amount)}</p>
       </div>
-      <p className="mt-1 text-xs text-muted">Банкротство — 3 000 ₽. Гражданское — 5% от цены дела.</p>
+      <p className="mt-1 text-xs text-muted">
+        Новый лид: 500 ₽ на сборе и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ с банкротства. Гражданское — 5%.
+      </p>
       <ul className="mt-3 divide-y divide-border">
         {payouts.items.map((item, index) => (
           <li key={`${item.kind}-${item.title}-${index}`} className="flex items-baseline justify-between gap-3 py-2.5 text-sm">
@@ -482,7 +557,15 @@ function PayoutPanel({
               <p className="truncate font-medium text-foreground">{item.title}</p>
               <p className="text-xs text-muted">
                 {item.operator_name ? `${item.operator_name} · ` : ""}
-                {item.kind === "civil" ? "гражданское" : item.ready ? "банкротство" : "после перевода на банкротство"}
+                {item.kind === "civil"
+                  ? "гражданское"
+                  : item.kind === "pool_client"
+                    ? "стал клиентом"
+                    : item.kind === "pool_contract"
+                      ? "договор"
+                      : item.ready
+                        ? "банкротство"
+                        : "после перевода на банкротство"}
                 {" · "}
                 {formatDate(item.happened_on)}
               </p>

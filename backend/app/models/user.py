@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, TypeDecorator, false
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, TypeDecorator, false, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
@@ -43,6 +43,10 @@ class User(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     # Куратор удалённых менеджеров: получает новых агентов и видит кабинеты всех.
     is_agent_curator: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
+    )
+    # Участвует в круговой раздаче новых лидов колл-центра. Выключает руководитель.
+    in_lead_rotation: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
     )
     # Поля удалённого менеджера (role=agent); у штатных сотрудников пустые.
     curator_id: Mapped[uuid.UUID | None] = mapped_column(

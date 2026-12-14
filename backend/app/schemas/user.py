@@ -43,6 +43,7 @@ class UserUpdate(BaseModel):
     role: UserRole | None = None
     is_active: bool | None = None
     is_agent_curator: bool | None = None
+    in_lead_rotation: bool | None = None
 
     @field_validator("telegram")
     @classmethod
@@ -75,4 +76,5 @@ class UserResponse(BaseModel):
     role: UserRole
     is_active: bool
     is_agent_curator: bool = False
+    in_lead_rotation: bool = True
     created_at: datetime

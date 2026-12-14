@@ -59,6 +59,18 @@ export default function NewCivilCasePage() {
   }, [user, canCreate, router]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const fullName = params.get("full_name");
+    const phone = params.get("phone");
+    if (!fullName && !phone) return;
+    setForm((current) => ({
+      ...current,
+      full_name: fullName || current.full_name,
+      phone: phone || current.phone,
+    }));
+  }, []);
+
+  useEffect(() => {
     if (!canCreate) return;
     void (async () => {
       try {
