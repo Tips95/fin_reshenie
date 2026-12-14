@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -30,6 +30,13 @@ import {
 import { CallDeskBoard } from "@/modules/questionnaires/CallDeskBoard";
 import { LeadAnketaModal } from "@/modules/questionnaires/LeadAnketaModal";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import {
+  consumeListRestore,
+  markListRestore,
+  readViewState,
+  rememberListQuery,
+  rememberViewState,
+} from "@/lib/view-memory";
 
 type StatusFilter = LeadStatus | "all" | "due" | "appointment";
 
@@ -132,8 +139,47 @@ function QuestionnairesPageContent() {
       else params.delete(key);
     }
     const query = params.toString();
+    rememberListQuery("/questionnaires", query);
     router.replace(query ? `/questionnaires?${query}` : "/questionnaires");
   }
+
+  const restoreChecked = useRef(false);
+  const [uiReady, setUiReady] = useState(false);
+  useEffect(() => {
+    const query = searchParams.toString();
+    return () => {
+      rememberListQuery("/questionnaires", query);
+      markListRestore("/questionnaires");
+    };
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (restoreChecked.current) return;
+    restoreChecked.current = true;
+    const saved = readViewState<{ status?: StatusFilter; search?: string; page?: number }>(
+      "questionnaires-ui",
+    );
+    if (saved && !callOperator) {
+      if (saved.status) setStatusFilter(saved.status);
+      if (typeof saved.search === "string") setSearch(saved.search);
+      if (saved.page && saved.page > 0) setListPage(saved.page);
+    }
+    const current = window.location.search.replace(/^\?/, "");
+    const restore = consumeListRestore("/questionnaires");
+    if (restore !== null && restore !== current) {
+      router.replace(restore ? `/questionnaires?${restore}` : "/questionnaires");
+    }
+    setUiReady(true);
+  }, [callOperator, router]);
+
+  useEffect(() => {
+    if (!uiReady) return;
+    rememberViewState("questionnaires-ui", {
+      status: statusFilter,
+      search,
+      page: listPage,
+    });
+  }, [uiReady, statusFilter, search, listPage]);
 
   useEffect(() => {
     if (!canEdit && user) {

@@ -16,6 +16,7 @@ import {
 import { contractStaffLabel, formatDate, formatMoney, formatMonthLabel, formatShortName, isFullClient, statusLabel } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { PHONE_PREFIX } from "@/lib/phone";
+import { consumeListRestore, markListRestore, rememberListQuery } from "@/lib/view-memory";
 import { collectErrors, hasErrors, validateFullName, validatePhone, validateRequiredDate } from "@/lib/validation";
 import type { Client, ClientBrief, ClientDueMonthSummary, ClientStatus, ProcedureStage, User } from "@/lib/types";
 import {
@@ -181,9 +182,12 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
   const [updateError, setUpdateError] = useState<string | null>(null);
   const openClient = useCallback(
     (clientId: string) => {
+      const query = searchParams.toString();
+      rememberListQuery(pathname, query);
+      markListRestore(pathname);
       router.push(clientDetailHref(clientId, listReturnUrl));
     },
-    [listReturnUrl, router],
+    [listReturnUrl, pathname, router, searchParams],
   );
   const [form, setForm] = useState({
     full_name: "",
@@ -200,6 +204,7 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
         next.page = 1;
       }
       const query = buildClientListQuery(next);
+      rememberListQuery(pathname, query);
       router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
     },
     [filters, pathname, router],
@@ -234,8 +239,27 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
     return () => window.clearTimeout(timer);
   }, [nameDraft, phoneDraft, filters.due_month, updateFilters]);
 
+  const restoreChecked = useRef(false);
+  useEffect(() => {
+    const path = pathname;
+    const query = searchParams.toString();
+    return () => {
+      rememberListQuery(path, query);
+      markListRestore(path);
+    };
+  }, [pathname, searchParams]);
+
   useEffect(() => {
     if (!user) return;
+    if (!restoreChecked.current) {
+      restoreChecked.current = true;
+      const current = window.location.search.replace(/^\?/, "");
+      const restore = consumeListRestore(pathname);
+      if (restore !== null && restore !== current) {
+        router.replace(restore ? `${pathname}?${restore}` : pathname, { scroll: false });
+        return;
+      }
+    }
 
     let cancelled = false;
 
@@ -279,6 +303,8 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
     };
   }, [
     user,
+    pathname,
+    router,
     reloadKey,
     isCollectionView,
     workspaceConfig.engagementStage,

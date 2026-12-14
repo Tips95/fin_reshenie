@@ -12,6 +12,7 @@ import {
   isRemoteAgent,
 } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { useListBackHref } from "@/lib/view-memory";
 import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
 import { CallHistoryTimeline } from "@/modules/questionnaires/CallHistoryTimeline";
 import {
@@ -59,6 +60,7 @@ export default function QuestionnaireDetailPage() {
   const [leaveHref, setLeaveHref] = useState<string | null>(null);
   const { active, scrollTo } = useActiveLeadSection();
   const agentMode = isRemoteAgent(user);
+  const listBackHref = useListBackHref(null, agentMode ? "/agent" : "/questionnaires");
 
   const dirty = useMemo(() => {
     if (!form || !baseline) return false;
@@ -262,7 +264,7 @@ export default function QuestionnaireDetailPage() {
   if (loadError && !item) {
     return (
       <div className="page-stack">
-        <BackLink href={agentMode ? "/agent" : "/questionnaires"}>
+        <BackLink href={listBackHref}>
           {agentMode ? "В кабинет" : "К списку лидов"}
         </BackLink>
         <EmptyState
@@ -327,7 +329,7 @@ export default function QuestionnaireDetailPage() {
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       ) : null}
 
-      <BackLink href="/questionnaires">
+      <BackLink href={agentMode ? "/agent" : listBackHref}>
         {isCallOperator(user) ? "К воронке" : agentMode ? "К моим клиентам" : "К списку лидов"}
       </BackLink>
 

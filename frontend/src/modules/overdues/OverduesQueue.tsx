@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { Badge, Button, DatePicker, FormField, Input, LoadingState, PageHeader } from "@/components/ui";
@@ -16,6 +16,13 @@ import {
 } from "@/lib/format";
 import type { CollectionCallResult, OverdueQueueItem } from "@/lib/types";
 import { clientDetailHref } from "@/lib/client-list-filters";
+import {
+  consumeListRestore,
+  markListRestore,
+  readViewState,
+  rememberListQuery,
+  rememberViewState,
+} from "@/lib/view-memory";
 
 const CALL_RESULTS: CollectionCallResult[] = [
   "reached",
@@ -76,7 +83,20 @@ export function OverduesQueue() {
     parseQueueFilter(searchParams.get("filter")),
   );
   const [query, setQuery] = useState("");
+  const restoreChecked = useRef(false);
+  const [searchReady, setSearchReady] = useState(false);
   const today = todayIsoDate();
+
+  const openClient = useCallback(
+    (clientId: string) => {
+      const queryString = searchParams.toString();
+      rememberListQuery("/overdues", queryString);
+      markListRestore("/overdues");
+      const returnTo = queryString ? `/overdues?${queryString}` : "/overdues";
+      router.push(`${clientDetailHref(clientId, returnTo)}&tab=payments`);
+    },
+    [router, searchParams],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -99,6 +119,32 @@ export function OverduesQueue() {
   useEffect(() => {
     setFilter(parseQueueFilter(searchParams.get("filter")));
   }, [searchParams]);
+
+  useEffect(() => {
+    const queryString = searchParams.toString();
+    return () => {
+      rememberListQuery("/overdues", queryString);
+      markListRestore("/overdues");
+    };
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (restoreChecked.current) return;
+    restoreChecked.current = true;
+    const savedSearch = readViewState<string>("overdues-search");
+    if (typeof savedSearch === "string" && savedSearch) setQuery(savedSearch);
+    const current = window.location.search.replace(/^\?/, "");
+    const restore = consumeListRestore("/overdues");
+    if (restore !== null && restore !== current) {
+      router.replace(restore ? `/overdues?${restore}` : "/overdues");
+    }
+    setSearchReady(true);
+  }, [router]);
+
+  useEffect(() => {
+    if (!searchReady) return;
+    rememberViewState("overdues-search", query);
+  }, [searchReady, query]);
 
   const visible = useMemo(
     () =>
@@ -345,7 +391,9 @@ export function OverduesQueue() {
                     type="button"
                     onClick={() => {
                       setFilter(item.id);
-                      router.replace(item.id === "all" ? "/overdues" : `/overdues?filter=${item.id}`);
+                      const nextQuery = item.id === "all" ? "" : `filter=${item.id}`;
+                      rememberListQuery("/overdues", nextQuery);
+                      router.replace(nextQuery ? `/overdues?${nextQuery}` : "/overdues");
                     }}
                     className={cn(
                       "interactive rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
@@ -415,11 +463,7 @@ export function OverduesQueue() {
                               <button
                                 type="button"
                                 className="whitespace-nowrap text-left font-medium text-foreground hover:text-brand-700"
-                                onClick={() =>
-                                  router.push(
-                                    `${clientDetailHref(item.client_id, "/overdues")}&tab=payments`,
-                                  )
-                                }
+                                onClick={() => openClient(item.client_id)}
                               >
                                 {formatShortName(item.full_name)}
                               </button>
@@ -508,9 +552,7 @@ export function OverduesQueue() {
                             type="button"
                             className="text-sm font-semibold text-foreground"
                             onClick={() =>
-                              router.push(
-                                `${clientDetailHref(item.client_id, "/overdues")}&tab=payments`,
-                              )
+                              openClient(item.client_id)
                             }
                           >
                             {formatShortName(item.full_name)}

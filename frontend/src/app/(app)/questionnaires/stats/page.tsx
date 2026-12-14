@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { readViewState, rememberViewState } from "@/lib/view-memory";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -36,12 +37,45 @@ export default function LeadStatsPage() {
   const [byDay, setByDay] = useState<LeadCountsByDay | null>(null);
   const [byDayLoading, setByDayLoading] = useState(true);
   const [byDayError, setByDayError] = useState<string | null>(null);
+  const [filtersReady, setFiltersReady] = useState(false);
 
   const allowed = canUseQuestionnaires(user) && user?.role !== "call_center" && !isCallOperator(user);
   const supervises = canSuperviseLeads(user);
 
   const effectiveFrom = rangeMode === "day" ? singleDay : dateFrom;
   const effectiveTo = rangeMode === "day" ? singleDay : dateTo;
+
+  useEffect(() => {
+    const saved = readViewState<{
+      rangeMode?: RangeMode;
+      singleDay?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      managerFilter?: string;
+      day?: string;
+    }>("lead-stats");
+    if (saved) {
+      if (saved.rangeMode === "day" || saved.rangeMode === "period") setRangeMode(saved.rangeMode);
+      if (saved.singleDay) setSingleDay(saved.singleDay);
+      if (saved.dateFrom) setDateFrom(saved.dateFrom);
+      if (saved.dateTo) setDateTo(saved.dateTo);
+      if (typeof saved.managerFilter === "string") setManagerFilter(saved.managerFilter);
+      if (saved.day) setDay(saved.day);
+    }
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!filtersReady) return;
+    rememberViewState("lead-stats", {
+      rangeMode,
+      singleDay,
+      dateFrom,
+      dateTo,
+      managerFilter,
+      day,
+    });
+  }, [filtersReady, rangeMode, singleDay, dateFrom, dateTo, managerFilter, day]);
 
   useEffect(() => {
     if (!allowed && user) {
@@ -61,7 +95,7 @@ export default function LeadStatsPage() {
   }, [supervises]);
 
   useEffect(() => {
-    if (!allowed) return;
+    if (!allowed || !filtersReady) return;
     void (async () => {
       setLoading(true);
       try {
@@ -74,10 +108,10 @@ export default function LeadStatsPage() {
         setLoading(false);
       }
     })();
-  }, [allowed, day]);
+  }, [allowed, filtersReady, day]);
 
   useEffect(() => {
-    if (!allowed || !supervises) return;
+    if (!allowed || !supervises || !filtersReady) return;
     let cancelled = false;
     void (async () => {
       setByDayLoading(true);
@@ -106,7 +140,7 @@ export default function LeadStatsPage() {
     return () => {
       cancelled = true;
     };
-  }, [allowed, supervises, effectiveFrom, effectiveTo, managerFilter]);
+  }, [allowed, filtersReady, supervises, effectiveFrom, effectiveTo, managerFilter]);
 
   if (!allowed) {
     return <LoadingState text="Загрузка..." />;

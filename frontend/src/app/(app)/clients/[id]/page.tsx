@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { useListBackHref } from "@/lib/view-memory";
 
 import {
   ActionMenu,
@@ -116,14 +117,13 @@ function managerCommissionLabel(client: ClientBrief | ClientDetail | null): stri
 }
 
 function useClientListReturnHref(): string {
-  const [href, setHref] = useState("/clients/contracts");
+  const [explicit, setExplicit] = useState<string | null>(null);
   useEffect(() => {
-    const ret = sanitizeClientListReturnHref(
-      new URLSearchParams(window.location.search).get("return"),
+    setExplicit(
+      sanitizeClientListReturnHref(new URLSearchParams(window.location.search).get("return")),
     );
-    if (ret) setHref(ret);
   }, []);
-  return href;
+  return useListBackHref(explicit, "/clients/contracts");
 }
 
 function getScheduleEditValues(
