@@ -7,6 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: APP_NAME,
     short_name: "Решение",
     description: "Лиды и касса компании",
+    id: "/",
     start_url: "/",
     scope: "/",
     display: "standalone",

@@ -40,6 +40,12 @@ export default function RootLayout({
   return (
     <html lang="ru">
       <body className={`${manrope.variable} font-sans antialiased overflow-x-hidden`}>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "(function(){function strip(){document.querySelectorAll('link[rel=\"manifest\"][crossorigin]').forEach(function(link){link.removeAttribute('crossorigin')})}strip();new MutationObserver(strip).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['crossorigin']})})();",
+          }}
+        />
         <AuthProvider>{children}</AuthProvider>
       </body>
     </html>

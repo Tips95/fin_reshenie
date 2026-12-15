@@ -139,7 +139,7 @@ def _vapid_signer(private_key: str):
     return Vapid.from_pem(text.encode())
 
 
-def _send(db: Session, row: PushSubscription, payload: str, private_key: str, subject: str) -> None:
+def _send(db: Session, row: PushSubscription, payload: str, private_key: str, subject: str) -> str | None:
     try:
         webpush(
             subscription_info={
@@ -149,14 +149,59 @@ def _send(db: Session, row: PushSubscription, payload: str, private_key: str, su
             data=payload,
             vapid_private_key=_vapid_signer(private_key),
             vapid_claims={"sub": subject},
+            headers={"Urgency": "high"},
             ttl=60 * 60,
             timeout=8,
         )
     except WebPushException as exc:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        if status in {404, 410}:
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+        detail = ""
+        if response is not None:
+            try:
+                detail = (response.text or "")[:240]
+            except Exception:
+                detail = ""
+        if status_code in {404, 410}:
             db.delete(row)
-        else:
-            print(f"WARN: push to device failed: {exc}")
+            return "Телефон отписался. Нажмите «Разрешить» ещё раз."
+        print(f"WARN: push to device failed: {status_code} {detail or exc}")
+        if status_code in {401, 403}:
+            return "Айфон отклонил подпись. Удалите иконку, добавьте сайт заново и нажмите «Разрешить»."
+        return f"Не доставлено{f' ({status_code})' if status_code else ''}."
     except Exception as exc:
         print(f"WARN: push to device failed: {exc}")
+        return "Не доставлено."
+    return None
+
+
+def send_test_push(db: Session, user_id: UUID) -> dict:
+    """Проверочный текст на телефоны этого человека."""
+    _public, private = get_vapid(db)
+    subject = (settings.VAPID_SUBJECT or "mailto:admin@reshenie.local").strip()
+    rows = list(db.scalars(select(PushSubscription).where(PushSubscription.user_id == user_id)))
+    if not rows:
+        return {
+            "sent": 0,
+            "errors": [
+                "Телефон ещё не подключён. Откройте сайт с иконки на экране и нажмите «Разрешить»."
+            ],
+        }
+    payload = json.dumps(
+        {
+            "title": "Проверка уведомлений",
+            "body": "Если вы видите этот текст, новые лиды тоже придут на экран.",
+            "link": "/leads",
+        },
+        ensure_ascii=False,
+    )
+    sent = 0
+    errors: list[str] = []
+    for row in rows:
+        error = _send(db, row, payload, private, subject)
+        if error:
+            errors.append(error)
+        else:
+            sent += 1
+    db.commit()
+    return {"sent": sent, "errors": errors}

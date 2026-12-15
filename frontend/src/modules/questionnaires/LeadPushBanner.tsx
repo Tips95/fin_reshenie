@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui";
 import { ApiRequestError, pushApi } from "@/lib/api-client";
 
-const DISMISS_KEY = "rassrochka:push-dismiss";
+const LATER_KEY = "rassrochka:push-later";
+
+type ReadyPush = {
+  registration: ServiceWorkerRegistration;
+  publicKey: string;
+};
 
 function urlBase64ToUint8Array(value: string): Uint8Array {
   const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
@@ -25,95 +30,161 @@ function isStandalone(): boolean {
   return window.matchMedia("(display-mode: standalone)").matches || nav.standalone === true;
 }
 
-function dismissedRecently(): boolean {
-  const raw = window.localStorage.getItem(DISMISS_KEY);
-  if (!raw) return false;
-  const until = Number(raw);
-  return Number.isFinite(until) && until > Date.now();
+function hiddenForThisVisit(): boolean {
+  return window.sessionStorage.getItem(LATER_KEY) === "1";
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof ApiRequestError) return err.message;
+  if (err instanceof Error) return err.message;
+  return "Не удалось включить";
+}
+
+async function saveSubscription(subscription: PushSubscription): Promise<void> {
+  const json = subscription.toJSON();
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
+    throw new Error("Браузер не выдал ключ уведомлений");
+  }
+  await pushApi.subscribe({
+    endpoint: json.endpoint,
+    p256dh: json.keys.p256dh,
+    auth: json.keys.auth,
+  });
 }
 
 export function LeadPushBanner() {
+  const readyRef = useRef<ReadyPush | null>(null);
   const [mode, setMode] = useState<"hidden" | "ios-hint" | "ask" | "on" | "denied">("hidden");
+  const [prepared, setPrepared] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!("serviceWorker" in navigator) || !("PushManager" in window) || dismissedRecently()) return;
     const ios = isIos();
     const standalone = isStandalone();
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      if (ios) setMode("ios-hint");
+      return;
+    }
     if (ios && !standalone) {
       setMode("ios-hint");
       return;
     }
-    void navigator.serviceWorker.register("/sw.js").then(async (registration) => {
-      const existing = await registration.pushManager.getSubscription();
-      setMode(existing ? "on" : "ask");
-    }).catch(() => setMode("hidden"));
+    if (hiddenForThisVisit()) return;
+
+    void navigator.serviceWorker
+      .register("/sw.js")
+      .then(async (registration) => {
+        await navigator.serviceWorker.ready;
+        const config = await pushApi.config();
+        readyRef.current = { registration, publicKey: config.public_key };
+        setPrepared(true);
+        const existing = await registration.pushManager.getSubscription();
+        if (!existing) {
+          setMode("ask");
+          return;
+        }
+        await saveSubscription(existing);
+        setMode("on");
+      })
+      .catch((err: unknown) => {
+        setError(errorText(err));
+        setMode("ask");
+      });
   }, []);
 
-  async function enable() {
+  function enable() {
+    const ready = readyRef.current;
+    if (!ready) {
+      setError("Подождите секунду и нажмите ещё раз");
+      return;
+    }
     setBusy(true);
     setError(null);
+    setNotice(null);
+    ready.registration.pushManager
+      .subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(ready.publicKey) as unknown as BufferSource,
+      })
+      .then(async (subscription) => {
+        await saveSubscription(subscription);
+        setMode("on");
+      })
+      .catch((err: unknown) => {
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "NotAllowedError") {
+          setMode("denied");
+          return;
+        }
+        setError(errorText(err));
+      })
+      .finally(() => setBusy(false));
+  }
+
+  async function sendTest() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        setMode("denied");
+      const result = await pushApi.test();
+      if (result.sent > 0) {
+        setNotice("Проверка отправлена. Текст должен появиться на экране.");
         return;
       }
-      const config = await pushApi.config();
-      const registration = await navigator.serviceWorker.register("/sw.js");
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(config.public_key) as unknown as BufferSource,
-      });
-      const json = subscription.toJSON();
-      if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
-        throw new Error("Браузер не выдал ключ уведомлений");
-      }
-      await pushApi.subscribe({
-        endpoint: json.endpoint,
-        p256dh: json.keys.p256dh,
-        auth: json.keys.auth,
-      });
-      setMode("on");
+      setError(result.errors[0] || "Не доставлено");
+      setMode("ask");
     } catch (err) {
-      setError(err instanceof ApiRequestError ? err.message : err instanceof Error ? err.message : "Не удалось включить");
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
   }
 
-  function dismiss() {
-    window.localStorage.setItem(DISMISS_KEY, String(Date.now() + 7 * 24 * 60 * 60 * 1000));
+  function hide() {
+    window.sessionStorage.setItem(LATER_KEY, "1");
     setMode("hidden");
   }
 
-  if (mode === "hidden" || mode === "on") return null;
+  if (mode === "hidden") return null;
 
   return (
     <div className="mb-3 rounded-xl border border-border bg-surface px-3 py-2.5 shadow-soft">
       {mode === "ios-hint" ? (
         <p className="text-xs leading-relaxed text-foreground">
-          Чтобы новый лид приходил на экран айфона, удалите старую иконку и добавьте страницу заново:
-          «Поделиться» → «На экран Домой». Откройте сайт с иконки и нажмите «Разрешить».
+          На айфоне уведомление приходит только из иконки на экране, не из Safari. Удалите старую
+          иконку, откройте сайт в Safari и добавьте заново: «Поделиться» → «На экран Домой». Затем
+          откройте сайт с иконки и нажмите «Разрешить». Нужен iOS 16.4 или новее.
         </p>
       ) : mode === "denied" ? (
         <p className="text-xs leading-relaxed text-foreground">
-          Уведомления запрещены. Разрешите их в настройках браузера или иконки на экране, иначе лид на экран не придёт.
+          Уведомления запрещены. На айфоне: Настройки → Уведомления → Решение Финансы → разрешить.
+          Если приложения в списке нет, удалите иконку и добавьте сайт на экран заново.
         </p>
+      ) : mode === "on" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-foreground">
+            Уведомления включены. Новый лид придёт текстом на экран, даже если страница закрыта.
+          </p>
+          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void sendTest()}>
+            {busy ? "Отправляем..." : "Проверить"}
+          </Button>
+        </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-0 flex-1 text-xs leading-relaxed text-foreground">
-            Включите уведомления, и новый лид придёт текстом на экран, даже если страница закрыта.
+            Нажмите «Разрешить», и новый лид придёт текстом на экран, даже если страница закрыта.
           </p>
-          <Button type="button" size="sm" disabled={busy} onClick={() => void enable()}>
-            {busy ? "Включаем..." : "Разрешить"}
+          <Button type="button" size="sm" disabled={busy || !prepared} onClick={enable}>
+            {busy ? "Включаем..." : prepared ? "Разрешить" : "Готовим..."}
           </Button>
         </div>
       )}
+      {notice ? <p className="mt-1 text-[11px] text-muted">{notice}</p> : null}
       {error ? <p className="mt-1 text-[11px] text-status-danger-text">{error}</p> : null}
-      <button type="button" className="mt-1 text-[11px] text-muted hover:text-foreground" onClick={dismiss}>
-        Позже
+      <button type="button" className="mt-1 text-[11px] text-muted hover:text-foreground" onClick={hide}>
+        Скрыть
       </button>
     </div>
   );

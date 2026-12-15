@@ -1,3 +1,11 @@
+self.addEventListener("install", (event) => {
+  event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener("push", (event) => {
   let payload = { title: "Новый лид", body: "На принятие 20 минут.", link: "/leads" };
   try {
@@ -8,8 +16,7 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title || "Новый лид", {
       body: payload.body || "На принятие 20 минут.",
-      icon: "/brand/logo-mark.png",
-      badge: "/brand/logo-mark.png",
+      icon: new URL("/brand/logo-mark.png", self.location.origin).href,
       data: { link: payload.link || "/leads" },
     }),
   );

@@ -9,7 +9,7 @@ from app.api.deps import get_current_active_user
 from app.core.database import get_db
 from app.models.push_subscription import PushSubscription
 from app.models.user import User
-from app.services.web_push import get_vapid
+from app.services.web_push import get_vapid, send_test_push
 
 router = APIRouter()
 
@@ -26,6 +26,11 @@ class PushSubscribe(BaseModel):
 
 class PushUnsubscribe(BaseModel):
     endpoint: str = Field(min_length=1, max_length=4000)
+
+
+class PushTestResult(BaseModel):
+    sent: int
+    errors: list[str]
 
 
 @router.get("/config", response_model=PushConfig)
@@ -77,3 +82,12 @@ def push_unsubscribe(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Подписка не найдена")
     db.delete(row)
     db.commit()
+
+
+@router.post("/test", response_model=PushTestResult)
+def push_test(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> PushTestResult:
+    result = send_test_push(db, current_user.id)
+    return PushTestResult(sent=result["sent"], errors=result["errors"])
