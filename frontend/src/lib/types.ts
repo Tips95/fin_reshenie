@@ -809,6 +809,8 @@ export interface QuestionnaireBrief {
   pool_accepted_at?: string | null;
   pool_accept_deadline?: string | null;
   pool_pass_count?: number;
+  contact_outcome?: "answered" | "no_answer" | null;
+  contact_comment?: string | null;
   notes: string | null;
   assigned_manager_id: string | null;
   assigned_manager_name: string | null;

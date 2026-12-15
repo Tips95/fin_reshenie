@@ -6,7 +6,7 @@ from uuid import UUID
 from urllib.parse import quote
 
 from fastapi import HTTPException, status
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.time import local_day_bounds, local_today, to_local_date
@@ -37,7 +37,9 @@ from app.models.user import User
 from app.schemas.questionnaire import (
     DeskLeadCreate,
     DeskLeadUpdate,
+    PoolLeadAccept,
     PoolLeadCreate,
+    PoolLeadReassign,
     PoolLeadTransfer,
     LeadCountsByDayResponse,
     LeadDayCountManager,
@@ -939,7 +941,7 @@ def list_pool_leads(db: Session, user: User) -> list[ClientQuestionnaire]:
         )
         .order_by(ClientQuestionnaire.created_at.desc())
     )
-    if user.role in (UserRole.MANAGER, UserRole.HEAD_MANAGER):
+    if user.role == UserRole.MANAGER:
         stmt = stmt.where(ClientQuestionnaire.assigned_manager_id == user.id)
     return list(db.scalars(stmt).all())
 
@@ -1163,7 +1165,12 @@ def pass_expired_pool_leads(db: Session) -> int:
     return moved
 
 
-def accept_pool_lead(db: Session, user: User, questionnaire_id: UUID) -> ClientQuestionnaire:
+def accept_pool_lead(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: PoolLeadAccept,
+) -> ClientQuestionnaire:
     if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1185,21 +1192,43 @@ def accept_pool_lead(db: Session, user: User, questionnaire_id: UUID) -> ClientQ
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Лид уже у другого менеджера",
         )
-    if item.pool_accepted_at is None:
-        item.pool_accepted_at = datetime.now(timezone.utc)
-        _mark_pool_assignment_accepted(db, item, item.pool_accepted_at)
-        if item.lead_status == LeadStatus.NEW:
-            item.lead_status = LeadStatus.IN_PROGRESS
-        log_audit(
-            db,
-            user=user,
-            entity_type="client_questionnaire",
-            entity_id=item.id,
-            action=AuditAction.UPDATE,
-            field_name="pool_accepted_at",
-            new_value=item.pool_accepted_at.isoformat(),
+    if item.pool_accepted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Лид уже принят в работу",
         )
-        db.commit()
+    now = datetime.now(timezone.utc)
+    reached = payload.outcome == LeadCallOutcome.ANSWERED
+    db.add(
+        QuestionnaireCall(
+            organization_id=item.organization_id,
+            questionnaire_id=item.id,
+            created_by_id=user.id,
+            outcome=payload.outcome,
+            comment=payload.comment,
+        )
+    )
+    item.call_attempts = (item.call_attempts or 0) + 1
+    item.last_call_at = now
+    item.pool_accepted_at = now
+    _mark_pool_assignment_accepted(db, item, now)
+    if reached:
+        if item.lead_status in {LeadStatus.NEW, LeadStatus.NO_ANSWER}:
+            item.lead_status = LeadStatus.IN_PROGRESS
+    else:
+        item.lead_status = LeadStatus.NO_ANSWER
+        item.next_call_at = local_today() + timedelta(days=1)
+    outcome_label = "Дозвонился" if reached else "Не дозвонился"
+    log_audit(
+        db,
+        user=user,
+        entity_type="client_questionnaire",
+        entity_id=item.id,
+        action=AuditAction.UPDATE,
+        field_name="pool_accepted_at",
+        new_value=f"{outcome_label}: {payload.comment}" if payload.comment else outcome_label,
+    )
+    db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
@@ -1224,56 +1253,28 @@ async def watch_pool_deadlines() -> None:
             db.close()
 
 
-def transfer_pool_lead(
-    db: Session,
-    user: User,
-    questionnaire_id: UUID,
-    payload: PoolLeadTransfer,
-) -> ClientQuestionnaire:
-    if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Передать лид может менеджер или руководитель",
-        )
-    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+def _ensure_open_pool_lead(item: ClientQuestionnaire) -> None:
     if not item.pool_intake:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Передать можно только лид из раздачи",
+            detail="Это не лид из раздачи",
         )
-    if item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED}:
+    if item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED} or item.client_id is not None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Этот лид уже закрыт",
         )
-    if user.role == UserRole.MANAGER and item.assigned_manager_id != user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Этот лид закреплён за другим менеджером",
-        )
-    target_role = UserRole.OWNER if payload.target == "owner" else UserRole.HEAD_MANAGER
-    recipient = db.scalar(
-        select(User)
-        .where(
-            User.organization_id == user.organization_id,
-            User.deleted_at.is_(None),
-            User.is_active.is_(True),
-            User.role == target_role,
-        )
-        .order_by(User.full_name.asc())
-    )
-    if recipient is None:
-        missing = "руководителя" if payload.target == "owner" else "начальника отдела"
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Нет активного {missing}",
-        )
+
+
+def _move_pool_lead(db: Session, user: User, item: ClientQuestionnaire, recipient: User) -> None:
+    """Отдаёт лид другому человеку и заново запускает 20 минут на принятие."""
     now = datetime.now(timezone.utc)
     _release_pool_assignment(db, item, item.assigned_manager_id, "transfer", now)
     item.assigned_manager_id = recipient.id
     item.pool_assigned_at = now
     item.pool_accepted_at = None
     item.lead_status = LeadStatus.NEW
+    item.next_call_at = None
     _start_pool_assignment(db, item, recipient.id, now)
     notify(
         db,
@@ -1296,8 +1297,104 @@ def transfer_pool_lead(
         field_name="assigned_manager_id",
         new_value=recipient.full_name,
     )
+
+
+def transfer_pool_lead(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: PoolLeadTransfer,
+) -> ClientQuestionnaire:
+    if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Передать лид может менеджер или руководитель",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_open_pool_lead(item)
+    if user.role == UserRole.MANAGER and item.assigned_manager_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Этот лид закреплён за другим менеджером",
+        )
+    target_role = UserRole.OWNER if payload.target == "owner" else UserRole.HEAD_MANAGER
+    recipient = db.scalar(
+        select(User)
+        .where(
+            User.organization_id == user.organization_id,
+            User.deleted_at.is_(None),
+            User.is_active.is_(True),
+            User.role == target_role,
+        )
+        .order_by(User.full_name.asc())
+    )
+    if recipient is None:
+        missing = "руководителя" if payload.target == "owner" else "начальника отдела"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Нет активного {missing}",
+        )
+    _move_pool_lead(db, user, item, recipient)
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def reassign_pool_lead(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    payload: PoolLeadReassign,
+) -> ClientQuestionnaire:
+    if user.role not in LEAD_SUPERVISOR_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Передавать лид между менеджерами может руководитель или начальник отдела",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_open_pool_lead(item)
+    recipient = db.scalar(
+        select(User).where(
+            User.id == payload.manager_id,
+            User.organization_id == user.organization_id,
+            User.deleted_at.is_(None),
+            User.is_active.is_(True),
+        )
+    )
+    if recipient is None or recipient.role not in LEAD_OWNER_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Выберите менеджера или начальника отдела",
+        )
+    if recipient.id == item.assigned_manager_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Лид уже у этого менеджера",
+        )
+    _move_pool_lead(db, user, item, recipient)
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def delete_pool_lead(db: Session, user: User, questionnaire_id: UUID) -> None:
+    if user.role not in LEAD_SUPERVISOR_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Удалять лиды может руководитель или начальник отдела",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    _ensure_open_pool_lead(item)
+    log_audit(
+        db,
+        user=user,
+        entity_type="client_questionnaire",
+        entity_id=item.id,
+        action=AuditAction.DELETE,
+        field_name="full_name",
+        old_value=item.full_name,
+    )
+    db.execute(delete(PoolLeadAssignment).where(PoolLeadAssignment.questionnaire_id == item.id))
+    db.delete(item)
+    db.commit()
 
 
 def update_desk_lead(

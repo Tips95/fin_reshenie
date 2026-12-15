@@ -199,7 +199,22 @@ function PoolWatch() {
                         !taken && left !== null && left < 5 * 60 * 1000 ? "text-danger" : "text-foreground"
                       }`}
                     >
-                      {taken || (item.pool_accept_deadline ? formatRemaining(item.pool_accept_deadline, now) : "у руководителя")}
+                      {taken ? (
+                        <>
+                          <span className="block">{taken}</span>
+                          {item.contact_comment ? (
+                            <span className="mt-0.5 block whitespace-normal text-[11px] font-normal text-muted">
+                              {item.contact_comment}
+                            </span>
+                          ) : item.contact_outcome === "no_answer" ? (
+                            <span className="mt-0.5 block text-[11px] font-normal text-muted">Не дозвонился</span>
+                          ) : null}
+                        </>
+                      ) : item.pool_accept_deadline ? (
+                        formatRemaining(item.pool_accept_deadline, now)
+                      ) : (
+                        "у руководителя"
+                      )}
                     </td>
                   </tr>
                 );

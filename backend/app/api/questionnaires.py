@@ -16,7 +16,9 @@ from app.schemas.questionnaire import (
     PoolManagerStat,
     DeskLeadCreate,
     DeskLeadUpdate,
+    PoolLeadAccept,
     PoolLeadCreate,
+    PoolLeadReassign,
     PoolLeadTransfer,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
@@ -39,8 +41,10 @@ from app.services.questionnaires import (
     confirm_visit,
     create_client_from_questionnaire,
     accept_pool_lead,
+    delete_pool_lead,
     create_desk_lead,
     create_pool_lead,
+    reassign_pool_lead,
     create_questionnaire,
     daily_lead_stats,
     delete_questionnaire,
@@ -96,7 +100,12 @@ def _require_lead_desk(
 
 def _to_brief(item) -> QuestionnaireBrief:
     payload = to_questionnaire_response(item)
-    return QuestionnaireBrief.model_validate(payload.model_dump())
+    brief = QuestionnaireBrief.model_validate(payload.model_dump())
+    latest = item.calls[0] if item.calls else None
+    if latest is not None:
+        brief.contact_outcome = latest.outcome
+        brief.contact_comment = latest.comment
+    return brief
 
 
 @router.get("", response_model=list[QuestionnaireBrief])
@@ -187,6 +196,15 @@ def get_pool_leads(
     db: Session = Depends(get_db),
 ) -> list[QuestionnaireBrief]:
     return [_to_brief(item) for item in list_pool_leads(db, current_user)]
+
+
+@router.delete("/pool/{questionnaire_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_pool_lead(
+    questionnaire_id: UUID,
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> None:
+    delete_pool_lead(db, current_user, questionnaire_id)
 
 
 @router.post("/pool", response_model=QuestionnaireResponse, status_code=status.HTTP_201_CREATED)
@@ -361,10 +379,22 @@ def post_questionnaire_reopen(
 @router.post("/{questionnaire_id}/accept", response_model=QuestionnaireResponse)
 def post_pool_accept(
     questionnaire_id: UUID,
+    payload: PoolLeadAccept,
     current_user: User = Depends(_require_lead_user),
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
-    item = accept_pool_lead(db, current_user, questionnaire_id)
+    item = accept_pool_lead(db, current_user, questionnaire_id, payload)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/reassign", response_model=QuestionnaireResponse)
+def post_pool_reassign(
+    questionnaire_id: UUID,
+    payload: PoolLeadReassign,
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = reassign_pool_lead(db, current_user, questionnaire_id, payload)
     return to_questionnaire_response(item)
 
 

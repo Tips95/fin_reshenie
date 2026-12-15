@@ -204,6 +204,27 @@ class PoolLeadTransfer(BaseModel):
     target: Literal["owner", "head_manager"]
 
 
+class PoolLeadReassign(BaseModel):
+    """Руководитель или начальник отдела отдаёт лид конкретному менеджеру."""
+
+    manager_id: UUID
+
+
+class PoolLeadAccept(BaseModel):
+    """Принятие лида в работу только вместе с итогом звонка."""
+
+    outcome: LeadCallOutcome
+    comment: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def require_agreement(self) -> "PoolLeadAccept":
+        text = " ".join((self.comment or "").split())
+        if self.outcome == LeadCallOutcome.ANSWERED and len(text) < 5:
+            raise ValueError("Напишите, о чём договорились")
+        self.comment = text or None
+        return self
+
+
 class DeskLeadCreate(BaseModel):
     """Карточка колл-центра после звонка: телефон, суть и исход. Анкета не заполняется."""
 
@@ -387,6 +408,8 @@ class QuestionnaireBrief(BaseModel):
     pool_accepted_at: datetime | None = None
     pool_accept_deadline: datetime | None = None
     pool_pass_count: int = 0
+    contact_outcome: LeadCallOutcome | None = None
+    contact_comment: str | None = None
     notes: str | None = None
     assigned_manager_id: UUID | None = None
     assigned_manager_name: str | None = None

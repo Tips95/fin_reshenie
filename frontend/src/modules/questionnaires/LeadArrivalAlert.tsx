@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { Button, Modal } from "@/components/ui";
+import { AcceptLeadForm } from "@/modules/questionnaires/AcceptLeadForm";
 import { questionnairesApi } from "@/lib/api-client";
 import { formatRemaining, remainingMs } from "@/lib/lead-clock";
 import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
@@ -134,29 +135,29 @@ export function LeadArrivalAlert() {
         </p>
       ) : null}
       {others > 0 ? <p className="mt-1 text-xs text-muted">Ещё без принятия: {others}</p> : null}
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Button
-          disabled={busy}
-          onClick={() => {
+      <div className="mt-4">
+        <AcceptLeadForm
+          key={current.id}
+          busy={busy}
+          onSubmit={(payload) => {
             setBusy(true);
             void (async () => {
               try {
-                await questionnairesApi.acceptPool(current.id);
+                await questionnairesApi.acceptPool(current.id, payload);
                 seen.current.delete(current.id);
+                setHiddenUntil(Date.now() + 1000);
               } catch {
                 /* лид уже могли передать */
               } finally {
                 setBusy(false);
-                setHiddenUntil(Date.now() + 1000);
                 await refresh();
               }
             })();
           }}
-        >
-          {busy ? "Принимаем..." : "Принять в работу"}
-        </Button>
+        />
         <Button
-          variant="secondary"
+          className="mt-2"
+          variant="ghost"
           onClick={() => {
             setHiddenUntil(Date.now() + SNOOZE_MS);
             router.push("/leads");

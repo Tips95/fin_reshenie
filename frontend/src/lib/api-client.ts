@@ -770,13 +770,25 @@ export const questionnairesApi = {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  acceptPool: (id: string) =>
-    apiFetch<Questionnaire>(`/questionnaires/${id}/accept`, { method: "POST" }),
+  acceptPool: (
+    id: string,
+    data: { outcome: "answered" | "no_answer"; comment?: string | null },
+  ) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/accept`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
   transferPool: (id: string, target: "owner" | "head_manager") =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/transfer`, {
       method: "POST",
       body: JSON.stringify({ target }),
     }),
+  reassignPool: (id: string, managerId: string) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/reassign`, {
+      method: "POST",
+      body: JSON.stringify({ manager_id: managerId }),
+    }),
+  deletePool: (id: string) => apiFetch<void>(`/questionnaires/pool/${id}`, { method: "DELETE" }),
   createClient: (id: string, data?: { contract_date?: string }) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/create-client`, {
       method: "POST",
