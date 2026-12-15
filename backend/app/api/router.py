@@ -21,6 +21,7 @@ from app.api import (
     payment_reminders,
     payment_schedules,
     payments,
+    push,
     pricing_tiers,
     questionnaires,
     tasks,
@@ -84,6 +85,7 @@ office_router.include_router(
     tags=["payment-schedule"],
 )
 office_router.include_router(payments.router, prefix="/payments", tags=["payments"])
+office_router.include_router(push.router, prefix="/push", tags=["push"])
 office_router.include_router(
     civil_cases.router,
     prefix="/civil-cases",

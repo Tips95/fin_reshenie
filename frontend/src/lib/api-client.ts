@@ -460,6 +460,12 @@ export const organizationsApi = {
     }),
 };
 
+export const pushApi = {
+  config: () => apiFetch<{ public_key: string }>("/push/config"),
+  subscribe: (data: { endpoint: string; p256dh: string; auth: string }) =>
+    apiFetch<void>("/push/subscribe", { method: "POST", body: JSON.stringify(data) }),
+};
+
 export const dashboardApi = {
   summary: (month?: string) =>
     apiFetch<DashboardSummary>(`/dashboard/summary${month ? `?month=${month}` : ""}`),

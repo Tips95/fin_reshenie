@@ -34,15 +34,16 @@ def notify(
     questionnaire_id: UUID | None = None,
     actor: User | None = None,
     collapse: bool = False,
+    push: bool = False,
 ) -> None:
     """`collapse` — не плодить одинаковые непрочитанные (серия правок одной анкеты)."""
     seen: set[UUID] = set()
     for recipient_id in recipient_ids:
         if recipient_id is None or recipient_id in seen:
             continue
-        seen.add(recipient_id)
         if actor is not None and recipient_id == actor.id:
             continue
+        seen.add(recipient_id)
         if collapse:
             existing = db.scalar(
                 select(Notification).where(
@@ -68,6 +69,16 @@ def notify(
                 body=body,
                 link=link,
             )
+        )
+    if push and seen:
+        from app.services.web_push import queue_lead_push
+
+        queue_lead_push(
+            db,
+            recipient_ids=list(seen),
+            title=title,
+            body=body,
+            link=link or "/leads",
         )
 
 

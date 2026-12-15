@@ -53,6 +53,9 @@ services:
       GREEN_API_ID_INSTANCE: ${GREEN_API_ID_INSTANCE}
       GREEN_API_TOKEN_INSTANCE: ${GREEN_API_TOKEN_INSTANCE}
       GREEN_API_SEND_DELAY_SECONDS: ${GREEN_API_SEND_DELAY_SECONDS:-0.7}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@reshenie.local}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
       interval: 10s

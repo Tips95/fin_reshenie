@@ -908,6 +908,7 @@ def create_pool_lead(db: Session, user: User, payload: PoolLeadCreate) -> Client
         link="/leads",
         questionnaire_id=item.id,
         actor=user,
+        push=True,
     )
     log_audit(
         db,
@@ -1125,6 +1126,7 @@ def pass_expired_pool_leads(db: Session) -> int:
             body=f"Предыдущий менеджер не принял его за {POOL_ACCEPT_MINUTES} минут",
             link="/leads",
             questionnaire_id=item.id,
+            push=True,
         )
         notify(
             db,
@@ -1287,6 +1289,7 @@ def _move_pool_lead(db: Session, user: User, item: ClientQuestionnaire, recipien
         questionnaire_id=item.id,
         actor=user,
         collapse=True,
+        push=True,
     )
     log_audit(
         db,

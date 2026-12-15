@@ -23,6 +23,7 @@ import {
 import { AgentOnboarding, startAgentTour } from "@/modules/agents/AgentOnboarding";
 import { NotificationBell } from "@/modules/notifications/NotificationBell";
 import { LeadArrivalAlert } from "@/modules/questionnaires/LeadArrivalAlert";
+import { LeadPushBanner } from "@/modules/questionnaires/LeadPushBanner";
 import { useOpenTasksCount } from "@/modules/tasks/useOpenTasksCount";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
@@ -360,6 +361,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </header>
 
           <main className="mobile-shell-main min-w-0 flex-1 px-page-x pt-page-y lg:px-4 lg:py-3">
+            {user && (user.role === "manager" || user.role === "head_manager" || user.role === "owner") ? (
+              <LeadPushBanner />
+            ) : null}
             {children}
           </main>
 

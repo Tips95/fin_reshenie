@@ -65,10 +65,18 @@ class Settings(BaseSettings):
     GREEN_API_TOKEN_INSTANCE: str = ""
     GREEN_API_SEND_DELAY_SECONDS: float = 0.7
 
+    # Пустые значения — ключи создаются один раз и хранятся в базе.
+    VAPID_PUBLIC_KEY: str = ""
+    VAPID_PRIVATE_KEY: str = ""
+    VAPID_SUBJECT: str = "mailto:admin@reshenie.local"
+
     @field_validator(
         "GREEN_API_URL",
         "GREEN_API_ID_INSTANCE",
         "GREEN_API_TOKEN_INSTANCE",
+        "VAPID_PUBLIC_KEY",
+        "VAPID_PRIVATE_KEY",
+        "VAPID_SUBJECT",
         mode="before",
     )
     @classmethod

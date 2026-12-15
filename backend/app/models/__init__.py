@@ -24,6 +24,7 @@ from app.models.one_time_expense import OneTimeExpense
 from app.models.operating_expense import OperatingExpense
 from app.models.organization import Organization
 from app.models.payment import Payment
+from app.models.push_subscription import PushSubscription, VapidKey
 from app.models.payment_schedule import PaymentSchedule
 from app.models.pricing_tier import PricingTier
 from app.models.user import User
@@ -59,6 +60,8 @@ __all__ = [
     "PaymentSchedule",
     "PoolLeadAssignment",
     "PricingTier",
+    "PushSubscription",
+    "VapidKey",
     "QuestionnaireCall",
     "QuestionnaireComment",
     "User",

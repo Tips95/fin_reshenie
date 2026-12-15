@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Manrope } from "next/font/google";
 
 import { AuthProvider } from "@/modules/auth/AuthProvider";
-import { APP_NAME, APP_TAGLINE } from "@/lib/brand";
+import { APP_LOGO_MARK, APP_NAME, APP_TAGLINE } from "@/lib/brand";
 
 import "./globals.css";
 
@@ -15,6 +15,15 @@ const manrope = Manrope({
 export const metadata: Metadata = {
   title: APP_NAME,
   description: APP_TAGLINE,
+  applicationName: APP_NAME,
+  appleWebApp: {
+    capable: true,
+    title: APP_NAME,
+    statusBarStyle: "default",
+  },
+  icons: {
+    apple: APP_LOGO_MARK,
+  },
 };
 
 export const viewport: Viewport = {
