@@ -355,6 +355,26 @@ export interface CashBalance {
   cash_on_hand?: string | null;
 }
 
+export interface CashDayLine {
+  id: string;
+  kind: string;
+  kind_label: string;
+  title: string;
+  amount: string;
+  comment: string | null;
+  client_id: string | null;
+  civil_case_id: string | null;
+}
+
+export interface CashDayReport {
+  day: string;
+  lines: CashDayLine[];
+  system_total: string;
+  counted_amount: string | null;
+  difference: string | null;
+  checked_by_name: string | null;
+}
+
 export interface CollectorDueMonthItem {
   client_id: string;
   full_name: string;
@@ -785,12 +805,28 @@ export interface QuestionnaireBrief {
   brought_by_id?: string | null;
   followup_requested_at?: string | null;
   pool_intake?: boolean;
+  pool_assigned_at?: string | null;
+  pool_accepted_at?: string | null;
+  pool_accept_deadline?: string | null;
+  pool_pass_count?: number;
   notes: string | null;
   assigned_manager_id: string | null;
   assigned_manager_name: string | null;
   source_agent_id?: string | null;
   source_agent_name?: string | null;
   pd_consent_at?: string | null;
+}
+
+export interface PoolManagerStat {
+  manager_id: string;
+  manager_name: string;
+  role: string;
+  received: number;
+  accepted: number;
+  missed: number;
+  avg_accept_minutes: number | null;
+  office: number;
+  contracts: number;
 }
 
 export interface QuestionnaireComment {

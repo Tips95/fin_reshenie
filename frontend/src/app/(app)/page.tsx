@@ -32,6 +32,7 @@ import {
   isCollector,
 } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { CashDayPanel } from "@/modules/dashboard/CashDayPanel";
 import { CollectorDashboard } from "@/modules/overdues/CollectorDashboard";
 import { PaymentRemindersModal } from "@/modules/overdues/PaymentRemindersModal";
 
@@ -408,6 +409,7 @@ function OfficeDashboard() {
 
       {showOrgFinance && (
         <>
+          <CashDayPanel />
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold tracking-tight text-foreground">

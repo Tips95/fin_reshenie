@@ -6,11 +6,13 @@ import { useRouter } from "next/navigation";
 
 import { Button, EmptyState, LoadingState, PageHeader, Toast } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
-import { formatDate } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
+import { formatAcceptDelay, formatRemaining, remainingMs } from "@/lib/lead-clock";
 import { canCreateCivilCase } from "@/lib/organization-features";
 import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
 import type { QuestionnaireBrief } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
 
 const STATUS_LABEL: Record<string, string> = {
   new: "Новый",
@@ -27,22 +29,29 @@ export default function LeadsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const civil = canCreateCivilCase(user);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       setItems(await questionnairesApi.pool());
       setError(null);
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить лиды");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    const poll = window.setInterval(() => void load(true), 10000);
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      window.clearInterval(poll);
+      window.clearInterval(tick);
+    };
   }, [load]);
 
   async function run(id: string, action: () => Promise<void>) {
@@ -61,13 +70,14 @@ export default function LeadsPage() {
 
   const subtitle =
     user?.role === "owner"
-      ? "Все лиды колл-центра. Кого убрать из очереди — кнопка «В раздаче» в разделе «Команда»."
-      : "Звоните со своего телефона, заполните анкету или гражданское дело и переведите человека на сбор.";
+      ? "Все лиды колл-центра. На принятие 20 минут, потом лид уходит следующему. Кого убрать из очереди — кнопка «В раздаче» в разделе «Команда»."
+      : "На принятие 20 минут. Потом звоните со своего телефона, заполните анкету или гражданское дело и переведите человека на сбор.";
 
   return (
     <div className="page-stack">
       {toast ? <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} /> : null}
       <PageHeader title="Лиды" subtitle={subtitle} />
+      {user?.role === "owner" || user?.role === "head_manager" ? <PoolEffectiveness /> : null}
       {loading ? (
         <LoadingState />
       ) : error ? (
@@ -83,6 +93,7 @@ export default function LeadsPage() {
                 <th>Телефон</th>
                 <th>Заметка</th>
                 <th>Пришёл</th>
+                <th>20 минут</th>
                 <th>Статус</th>
                 {user?.role === "owner" ? <th>Кому</th> : null}
                 <th />
@@ -92,6 +103,9 @@ export default function LeadsPage() {
               {items.map((item) => {
                 const open = item.lead_status !== "converted";
                 const tel = phoneToTelHref(item.phone);
+                const taken = formatAcceptDelay(item.pool_assigned_at, item.pool_accepted_at);
+                const leftMs = remainingMs(item.pool_accept_deadline, now);
+                const waiting = open && !item.pool_accepted_at && item.assigned_manager_id === user?.id;
                 const civilHref = `/civil-cases/new?full_name=${encodeURIComponent(item.full_name)}&phone=${encodeURIComponent(item.phone)}`;
                 return (
                   <tr key={item.id}>
@@ -111,7 +125,21 @@ export default function LeadsPage() {
                       <span className="line-clamp-2">{item.notes || "—"}</span>
                     </td>
                     <td data-label="Пришёл" className="whitespace-nowrap text-muted">
-                      {formatDate(item.created_at)}
+                      {formatDateTime(item.pool_assigned_at || item.created_at)}
+                      {(item.pool_pass_count ?? 0) > 0 ? (
+                        <span className="mt-0.5 block text-[11px]">передавали {item.pool_pass_count}</span>
+                      ) : null}
+                    </td>
+                    <td
+                      data-label="20 минут"
+                      className={`whitespace-nowrap font-medium tabular-nums ${
+                        !taken && leftMs !== null && leftMs < 5 * 60 * 1000 ? "text-danger" : "text-foreground"
+                      }`}
+                    >
+                      {taken ||
+                        (item.pool_accept_deadline
+                          ? formatRemaining(item.pool_accept_deadline, now)
+                          : "без автопередачи")}
                     </td>
                     <td data-label="Статус">{STATUS_LABEL[item.lead_status] || item.lead_status}</td>
                     {user?.role === "owner" ? (
@@ -123,6 +151,20 @@ export default function LeadsPage() {
                       <div className="flex flex-wrap justify-end gap-1.5">
                         {open ? (
                           <>
+                            {waiting ? (
+                              <Button
+                                disabled={busyId === item.id}
+                                onClick={() =>
+                                  void run(item.id, async () => {
+                                    await questionnairesApi.acceptPool(item.id);
+                                    setToast({ message: "Лид в работе", tone: "success" });
+                                    await load(true);
+                                  })
+                                }
+                              >
+                                Принять
+                              </Button>
+                            ) : null}
                             <Button variant="secondary" onClick={() => router.push(`/questionnaires/${item.id}`)}>
                               Анкета
                             </Button>

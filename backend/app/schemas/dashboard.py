@@ -38,6 +38,32 @@ class DashboardClientRef(BaseModel):
     full_name: str
 
 
+class CashDayLine(BaseModel):
+    id: UUID
+    kind: str
+    kind_label: str
+    title: str
+    amount: Decimal
+    comment: str | None = None
+    client_id: UUID | None = None
+    civil_case_id: UUID | None = None
+
+
+class CashDayReport(BaseModel):
+    day: date
+    lines: list[CashDayLine]
+    system_total: Decimal
+    counted_amount: Decimal | None = None
+    difference: Decimal | None = None
+    checked_by_name: str | None = None
+
+
+class CashDayCountUpdate(BaseModel):
+    day: date
+    counted_amount: Decimal = Field(ge=0, decimal_places=2)
+    note: str | None = Field(default=None, max_length=2000)
+
+
 class CashBalanceUpdate(BaseModel):
     month: str = Field(pattern=r"^\d{4}-\d{2}$")
     opening_amount: Decimal = Field(decimal_places=2)

@@ -5,6 +5,7 @@ import type {
   AgentRanking,
   ApiError,
   CashBalance,
+  CashDayReport,
   RankingPeriod,
   Client,
   ClientBrief,
@@ -35,6 +36,7 @@ import type {
   CallCenterPayouts,
   Questionnaire,
   QuestionnaireBrief,
+  PoolManagerStat,
   LeadCallOutcome,
   LeadCountsByDay,
   LeadManagerOption,
@@ -482,6 +484,13 @@ export const dashboardApi = {
       method: "POST",
       body: JSON.stringify({ month }),
     }),
+  cashDay: (day: string) =>
+    apiFetch<CashDayReport>(`/dashboard/cash-day?day=${encodeURIComponent(day)}`),
+  saveCashDay: (data: { day: string; counted_amount: string }) =>
+    apiFetch<CashDayReport>("/dashboard/cash-day", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
 };
 
 export const analyticsApi = {
@@ -755,11 +764,14 @@ export const questionnairesApi = {
     }),
   remove: (id: string) => apiFetch<void>(`/questionnaires/${id}`, { method: "DELETE" }),
   pool: () => apiFetch<QuestionnaireBrief[]>("/questionnaires/pool"),
+  poolStats: () => apiFetch<PoolManagerStat[]>("/questionnaires/pool/stats"),
   createPool: (data: { phone: string; full_name: string; note: string }) =>
     apiFetch<Questionnaire>("/questionnaires/pool", {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  acceptPool: (id: string) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/accept`, { method: "POST" }),
   transferPool: (id: string, target: "owner" | "head_manager") =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/transfer`, {
       method: "POST",

@@ -13,6 +13,7 @@ from app.schemas.questionnaire import (
     LeadCountsByDayResponse,
     LeadStatsResponse,
     CallCenterPayouts,
+    PoolManagerStat,
     DeskLeadCreate,
     DeskLeadUpdate,
     PoolLeadCreate,
@@ -37,6 +38,7 @@ from app.services.questionnaires import (
     call_center_payouts,
     confirm_visit,
     create_client_from_questionnaire,
+    accept_pool_lead,
     create_desk_lead,
     create_pool_lead,
     create_questionnaire,
@@ -47,6 +49,7 @@ from app.services.questionnaires import (
     lead_counts_by_day,
     list_lead_managers,
     list_pool_leads,
+    pool_manager_stats,
     list_questionnaires,
     log_questionnaire_call,
     mark_questionnaire_unqualified,
@@ -168,6 +171,14 @@ def get_call_center_payouts(
     db: Session = Depends(get_db),
 ) -> CallCenterPayouts:
     return call_center_payouts(db, current_user)
+
+
+@router.get("/pool/stats", response_model=list[PoolManagerStat])
+def get_pool_manager_stats(
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> list[PoolManagerStat]:
+    return pool_manager_stats(db, current_user)
 
 
 @router.get("/pool", response_model=list[QuestionnaireBrief])
@@ -344,6 +355,16 @@ def post_questionnaire_reopen(
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = reopen_questionnaire(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/accept", response_model=QuestionnaireResponse)
+def post_pool_accept(
+    questionnaire_id: UUID,
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = accept_pool_lead(db, current_user, questionnaire_id)
     return to_questionnaire_response(item)
 
 

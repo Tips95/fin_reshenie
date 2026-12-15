@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -11,6 +13,8 @@ from app.schemas.dashboard import (
     CashBalanceCarryForward,
     CashBalanceResponse,
     CashBalanceUpdate,
+    CashDayCountUpdate,
+    CashDayReport,
     DashboardSummary,
 )
 from app.services.audit import log_audit
@@ -21,6 +25,7 @@ from app.services.cash_balance import (
     set_cash_balance,
 )
 from app.services.collector_dashboard import get_collector_dashboard
+from app.services.cash_day import cash_day_report, save_cash_day_count
 from app.services.dashboard import get_dashboard_summary
 
 router = APIRouter()
@@ -33,6 +38,30 @@ def dashboard_summary(
     db: Session = Depends(get_db),
 ) -> DashboardSummary:
     return get_dashboard_summary(db, current_user, month=month)
+
+
+@router.get("/cash-day", response_model=CashDayReport)
+def get_cash_day(
+    day: date = Query(),
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> CashDayReport:
+    return cash_day_report(db, current_user, day)
+
+
+@router.put("/cash-day", response_model=CashDayReport)
+def put_cash_day(
+    payload: CashDayCountUpdate,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> CashDayReport:
+    return save_cash_day_count(
+        db,
+        current_user,
+        day=payload.day,
+        counted_amount=payload.counted_amount,
+        note=payload.note,
+    )
 
 
 @router.get("/collector", response_model=CollectorDashboard)

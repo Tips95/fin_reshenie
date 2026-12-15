@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -30,7 +31,16 @@ async def lifespan(_: FastAPI):
             print(f"WARN: organization defaults sync on startup failed: {exc}")
         finally:
             db.close()
+
+    from app.services.questionnaires import watch_pool_deadlines
+
+    watcher = asyncio.create_task(watch_pool_deadlines())
     yield
+    watcher.cancel()
+    try:
+        await watcher
+    except asyncio.CancelledError:
+        pass
 
 
 app = FastAPI(

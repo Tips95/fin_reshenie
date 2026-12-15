@@ -22,6 +22,7 @@ import {
 } from "@/lib/organization-features";
 import { AgentOnboarding, startAgentTour } from "@/modules/agents/AgentOnboarding";
 import { NotificationBell } from "@/modules/notifications/NotificationBell";
+import { LeadArrivalAlert } from "@/modules/questionnaires/LeadArrivalAlert";
 import { useOpenTasksCount } from "@/modules/tasks/useOpenTasksCount";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
@@ -379,6 +380,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {isRemoteAgent(user) ? <AgentOnboarding /> : null}
         </div>
       </div>
+      <LeadArrivalAlert />
     </div>
   );
 }

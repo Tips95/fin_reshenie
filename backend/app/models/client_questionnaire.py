@@ -112,6 +112,12 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     pool_intake: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # Когда текущий менеджер получил лид. С этого момента 20 минут на принятие.
+    pool_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pool_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pool_pass_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     full_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     service_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     phone: Mapped[str] = mapped_column(String(32), nullable=False, default="")
@@ -227,3 +233,29 @@ class QuestionnaireComment(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
 
     questionnaire: Mapped["ClientQuestionnaire"] = relationship(back_populates="comments")
     author: Mapped["User | None"] = relationship()
+
+
+class PoolLeadAssignment(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
+    """Каждая передача лида менеджеру: когда получил, когда принял, когда отпустил."""
+
+    __tablename__ = "pool_lead_assignments"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    questionnaire_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("client_questionnaires.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    manager_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

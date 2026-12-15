@@ -6,7 +6,7 @@ from uuid import UUID
 from urllib.parse import quote
 
 from fastapi import HTTPException, status
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.time import local_day_bounds, local_today, to_local_date
@@ -20,6 +20,7 @@ from app.models.client import (
 from app.models.civil_case import CivilCase
 from app.models.client_questionnaire import (
     ClientQuestionnaire,
+    PoolLeadAssignment,
     QuestionnaireCall,
     QuestionnaireComment,
 )
@@ -45,6 +46,7 @@ from app.schemas.questionnaire import (
     LeadStatsRow,
     CallCenterPayoutItem,
     CallCenterPayouts,
+    PoolManagerStat,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
     VisitRebookRequest,
@@ -670,9 +672,35 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
 
 
 POOL_ASSIGN_ROLES = (UserRole.MANAGER, UserRole.HEAD_MANAGER)
+POOL_ACCEPT_MINUTES = 20
+POOL_ACCEPT_WINDOW = timedelta(minutes=POOL_ACCEPT_MINUTES)
 
 
-def next_pool_assignee(db: Session, organization_id: UUID) -> User:
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def pool_accept_deadline(item: ClientQuestionnaire) -> datetime | None:
+    """20 минут есть только у менеджера и начальника отдела. У руководителя лид остаётся."""
+    if not item.pool_intake or item.pool_assigned_at is None or item.pool_accepted_at is not None:
+        return None
+    if item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED}:
+        return None
+    manager = item.assigned_manager
+    if manager is None or manager.role not in POOL_ASSIGN_ROLES:
+        return None
+    return _as_utc(item.pool_assigned_at) + POOL_ACCEPT_WINDOW
+
+
+def next_pool_assignee(
+    db: Session,
+    organization_id: UUID,
+    *,
+    exclude_ids: set[UUID] | None = None,
+    required: bool = True,
+) -> User | None:
     """Следующий в раздаче: меньше всего открытых лидов, при равенстве — по имени."""
     people = list(
         db.scalars(
@@ -685,11 +713,15 @@ def next_pool_assignee(db: Session, organization_id: UUID) -> User:
             )
         )
     )
+    if exclude_ids:
+        people = [person for person in people if person.id not in exclude_ids]
     if not people:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Нет менеджеров в раздаче. Руководитель включает их в разделе «Команда».",
-        )
+        if required:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Нет менеджеров в раздаче. Руководитель включает их в разделе «Команда».",
+            )
+        return None
     counts = {
         manager_id: count
         for manager_id, count in db.execute(
@@ -713,6 +745,117 @@ def next_pool_assignee(db: Session, organization_id: UUID) -> User:
         )
     )
     return people[0]
+
+
+def _open_pool_assignment(db: Session, questionnaire_id: UUID, manager_id: UUID) -> PoolLeadAssignment | None:
+    return db.scalar(
+        select(PoolLeadAssignment)
+        .where(
+            PoolLeadAssignment.questionnaire_id == questionnaire_id,
+            PoolLeadAssignment.manager_id == manager_id,
+            PoolLeadAssignment.released_at.is_(None),
+        )
+        .order_by(PoolLeadAssignment.assigned_at.desc())
+    )
+
+
+def _start_pool_assignment(
+    db: Session,
+    item: ClientQuestionnaire,
+    manager_id: UUID,
+    assigned_at: datetime,
+) -> None:
+    db.add(
+        PoolLeadAssignment(
+            organization_id=item.organization_id,
+            questionnaire_id=item.id,
+            manager_id=manager_id,
+            assigned_at=assigned_at,
+        )
+    )
+
+
+def _release_pool_assignment(
+    db: Session,
+    item: ClientQuestionnaire,
+    manager_id: UUID | None,
+    reason: str,
+    released_at: datetime,
+) -> None:
+    if manager_id is None:
+        return
+    row = _open_pool_assignment(db, item.id, manager_id)
+    if row is None:
+        db.add(
+            PoolLeadAssignment(
+                organization_id=item.organization_id,
+                questionnaire_id=item.id,
+                manager_id=manager_id,
+                assigned_at=item.pool_assigned_at or released_at,
+                released_at=released_at,
+                release_reason=reason,
+            )
+        )
+        return
+    row.released_at = released_at
+    row.release_reason = reason
+
+
+def _mark_pool_assignment_accepted(db: Session, item: ClientQuestionnaire, accepted_at: datetime) -> None:
+    if item.assigned_manager_id is None:
+        return
+    row = _open_pool_assignment(db, item.id, item.assigned_manager_id)
+    if row is None:
+        db.add(
+            PoolLeadAssignment(
+                organization_id=item.organization_id,
+                questionnaire_id=item.id,
+                manager_id=item.assigned_manager_id,
+                assigned_at=item.pool_assigned_at or accepted_at,
+                accepted_at=accepted_at,
+            )
+        )
+        return
+    if row.accepted_at is None:
+        row.accepted_at = accepted_at
+
+
+def _backfill_pool_assignments(db: Session, organization_id: UUID) -> None:
+    """Старые лиды раздачи ещё без истории: одна строка по текущему менеджеру."""
+    covered = set(
+        db.scalars(
+            select(PoolLeadAssignment.questionnaire_id).where(
+                PoolLeadAssignment.organization_id == organization_id
+            )
+        )
+    )
+    leads = list(
+        db.scalars(
+            select(ClientQuestionnaire).where(
+                ClientQuestionnaire.organization_id == organization_id,
+                ClientQuestionnaire.pool_intake.is_(True),
+                ClientQuestionnaire.assigned_manager_id.is_not(None),
+                ClientQuestionnaire.pool_assigned_at.is_not(None),
+            )
+        )
+    )
+    inserted = False
+    for item in leads:
+        if item.id in covered or item.assigned_manager_id is None or item.pool_assigned_at is None:
+            continue
+        db.add(
+            PoolLeadAssignment(
+                organization_id=item.organization_id,
+                questionnaire_id=item.id,
+                manager_id=item.assigned_manager_id,
+                assigned_at=item.pool_assigned_at,
+                accepted_at=item.pool_accepted_at,
+                created_at=item.pool_assigned_at,
+            )
+        )
+        inserted = True
+    if inserted:
+        db.commit()
 
 
 def create_pool_lead(db: Session, user: User, payload: PoolLeadCreate) -> ClientQuestionnaire:
@@ -745,12 +888,14 @@ def create_pool_lead(db: Session, user: User, payload: PoolLeadCreate) -> Client
         notes=note,
         filled_date=local_today(),
         pool_intake=True,
+        pool_assigned_at=datetime.now(timezone.utc),
         debts=empty_debts(),
         assets=empty_assets(),
         documents=empty_documents(),
     )
     db.add(item)
     db.flush()
+    _start_pool_assignment(db, item, assignee.id, item.pool_assigned_at or datetime.now(timezone.utc))
     notify(
         db,
         recipient_ids=(assignee.id,),
@@ -776,6 +921,7 @@ def create_pool_lead(db: Session, user: User, payload: PoolLeadCreate) -> Client
 
 
 def list_pool_leads(db: Session, user: User) -> list[ClientQuestionnaire]:
+    pass_expired_pool_leads(db)
     if user.role not in {
         UserRole.OPERATOR,
         UserRole.MANAGER,
@@ -793,11 +939,289 @@ def list_pool_leads(db: Session, user: User) -> list[ClientQuestionnaire]:
         )
         .order_by(ClientQuestionnaire.created_at.desc())
     )
-    if user.role == UserRole.OPERATOR:
-        stmt = stmt.where(ClientQuestionnaire.created_by_id == user.id)
-    elif user.role in (UserRole.MANAGER, UserRole.HEAD_MANAGER):
+    if user.role in (UserRole.MANAGER, UserRole.HEAD_MANAGER):
         stmt = stmt.where(ClientQuestionnaire.assigned_manager_id == user.id)
     return list(db.scalars(stmt).all())
+
+
+def pool_manager_stats(db: Session, user: User) -> list[PoolManagerStat]:
+    """Кто сколько лидов получил, за сколько принял, сколько довёл до офиса и договора."""
+    if user.role not in {UserRole.OWNER, UserRole.HEAD_MANAGER, UserRole.OPERATOR}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к эффективности")
+    _backfill_pool_assignments(db, user.organization_id)
+    people = list(
+        db.scalars(
+            select(User).where(
+                User.organization_id == user.organization_id,
+                User.deleted_at.is_(None),
+                User.role.in_(POOL_ASSIGN_ROLES),
+            )
+        )
+    )
+    assignments = list(
+        db.scalars(
+            select(PoolLeadAssignment)
+            .join(
+                ClientQuestionnaire,
+                ClientQuestionnaire.id == PoolLeadAssignment.questionnaire_id,
+            )
+            .where(PoolLeadAssignment.organization_id == user.organization_id)
+        )
+    )
+    outcomes = list(
+        db.execute(
+            select(ClientQuestionnaire.assigned_manager_id, Client.engagement_stage)
+            .join(Client, Client.id == ClientQuestionnaire.client_id)
+            .where(
+                ClientQuestionnaire.organization_id == user.organization_id,
+                ClientQuestionnaire.pool_intake.is_(True),
+                ClientQuestionnaire.client_id.is_not(None),
+                Client.is_deleted.is_(False),
+                Client.status != ClientStatus.CANCELLED,
+            )
+        )
+    )
+    by_manager: dict[UUID, dict[str, object]] = {}
+
+    def bucket(manager_id: UUID) -> dict[str, object]:
+        row = by_manager.get(manager_id)
+        if row is None:
+            row = {"received": 0, "accepted": 0, "missed": 0, "seconds": [], "office": 0, "contracts": 0}
+            by_manager[manager_id] = row
+        return row
+
+    for assignment in assignments:
+        slot = bucket(assignment.manager_id)
+        slot["received"] = int(slot["received"]) + 1
+        if assignment.accepted_at is not None:
+            slot["accepted"] = int(slot["accepted"]) + 1
+            seconds = (_as_utc(assignment.accepted_at) - _as_utc(assignment.assigned_at)).total_seconds()
+            if seconds >= 0:
+                cast_seconds = slot["seconds"]
+                assert isinstance(cast_seconds, list)
+                cast_seconds.append(seconds)
+        elif assignment.release_reason == "timeout":
+            slot["missed"] = int(slot["missed"]) + 1
+    for manager_id, stage in outcomes:
+        if manager_id is None:
+            continue
+        slot = bucket(manager_id)
+        slot["office"] = int(slot["office"]) + 1
+        if stage == EngagementStage.BANKRUPTCY:
+            slot["contracts"] = int(slot["contracts"]) + 1
+
+    names = {person.id: person for person in people}
+    for manager_id in by_manager:
+        if manager_id not in names:
+            extra = db.get(User, manager_id)
+            if extra is not None and extra.organization_id == user.organization_id:
+                names[manager_id] = extra
+    stats: list[PoolManagerStat] = []
+    for manager_id, person in names.items():
+        if person.role not in POOL_ASSIGN_ROLES and manager_id not in by_manager:
+            continue
+        slot = by_manager.get(manager_id) or {
+            "received": 0,
+            "accepted": 0,
+            "missed": 0,
+            "seconds": [],
+            "office": 0,
+            "contracts": 0,
+        }
+        seconds = slot["seconds"]
+        assert isinstance(seconds, list)
+        avg = round(sum(seconds) / len(seconds) / 60, 1) if seconds else None
+        stats.append(
+            PoolManagerStat(
+                manager_id=person.id,
+                manager_name=person.full_name,
+                role=person.role.value,
+                received=int(slot["received"]),
+                accepted=int(slot["accepted"]),
+                missed=int(slot["missed"]),
+                avg_accept_minutes=avg,
+                office=int(slot["office"]),
+                contracts=int(slot["contracts"]),
+            )
+        )
+    stats.sort(
+        key=lambda row: (-row.contracts, -row.office, -row.accepted, row.manager_name.casefold())
+    )
+    return stats
+
+
+def pass_expired_pool_leads(db: Session) -> int:
+    """Лид, который не приняли за 20 минут, уходит следующему в раздаче."""
+    now = datetime.now(timezone.utc)
+    deadline = now - POOL_ACCEPT_WINDOW
+    items = list(
+        db.scalars(
+            select(ClientQuestionnaire).where(
+                ClientQuestionnaire.pool_intake.is_(True),
+                ClientQuestionnaire.pool_accepted_at.is_(None),
+                ClientQuestionnaire.pool_assigned_at.is_not(None),
+                ClientQuestionnaire.lead_status.notin_(
+                    (LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED)
+                ),
+                ClientQuestionnaire.assigned_manager_id.is_not(None),
+            )
+        )
+    )
+    moved = 0
+    operators: dict[UUID, list[UUID]] = {}
+    for item in items:
+        assigned_at = item.pool_assigned_at
+        if assigned_at is None or _as_utc(assigned_at) > deadline:
+            continue
+        previous = db.get(User, item.assigned_manager_id)
+        if previous is None or previous.role not in POOL_ASSIGN_ROLES:
+            continue
+        nxt = next_pool_assignee(
+            db,
+            item.organization_id,
+            exclude_ids={previous.id},
+            required=False,
+        )
+        if nxt is None:
+            continue
+        result = db.execute(
+            update(ClientQuestionnaire)
+            .where(
+                ClientQuestionnaire.id == item.id,
+                ClientQuestionnaire.assigned_manager_id == previous.id,
+                ClientQuestionnaire.pool_accepted_at.is_(None),
+            )
+            .values(
+                assigned_manager_id=nxt.id,
+                pool_assigned_at=now,
+                pool_accepted_at=None,
+                pool_pass_count=ClientQuestionnaire.pool_pass_count + 1,
+                lead_status=LeadStatus.NEW,
+            )
+        )
+        if result.rowcount != 1:
+            continue
+        _release_pool_assignment(db, item, previous.id, "timeout", now)
+        _start_pool_assignment(db, item, nxt.id, now)
+        if item.organization_id not in operators:
+            operators[item.organization_id] = list(
+                db.scalars(
+                    select(User.id).where(
+                        User.organization_id == item.organization_id,
+                        User.deleted_at.is_(None),
+                        User.is_active.is_(True),
+                        User.role == UserRole.OPERATOR,
+                    )
+                )
+            )
+        notify(
+            db,
+            recipient_ids=(nxt.id,),
+            organization_id=item.organization_id,
+            kind="pool_lead",
+            title=f"Новый лид: {item.full_name}",
+            body=f"Предыдущий менеджер не принял его за {POOL_ACCEPT_MINUTES} минут",
+            link="/leads",
+            questionnaire_id=item.id,
+        )
+        notify(
+            db,
+            recipient_ids=(previous.id,),
+            organization_id=item.organization_id,
+            kind="pool_lead",
+            title=f"Лид ушёл дальше: {item.full_name}",
+            body=f"{POOL_ACCEPT_MINUTES} минут без принятия в работу",
+            link="/leads",
+            questionnaire_id=item.id,
+            collapse=True,
+        )
+        notify(
+            db,
+            recipient_ids=operators[item.organization_id],
+            organization_id=item.organization_id,
+            kind="pool_lead",
+            title=f"{item.full_name} не приняли за {POOL_ACCEPT_MINUTES} минут",
+            body=f"Был у {previous.full_name}, теперь у {nxt.full_name}",
+            link="/questionnaires",
+            questionnaire_id=item.id,
+            collapse=True,
+        )
+        log_audit(
+            db,
+            user=previous,
+            entity_type="client_questionnaire",
+            entity_id=item.id,
+            action=AuditAction.UPDATE,
+            field_name="assigned_manager_id",
+            old_value=previous.full_name,
+            new_value=f"{nxt.full_name} · {POOL_ACCEPT_MINUTES} минут без принятия",
+        )
+        moved += 1
+    if moved:
+        db.commit()
+        db.expire_all()
+    return moved
+
+
+def accept_pool_lead(db: Session, user: User, questionnaire_id: UUID) -> ClientQuestionnaire:
+    if user.role not in {UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Принять лид может менеджер, которому он назначен",
+        )
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    if not item.pool_intake:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Это не лид из раздачи",
+        )
+    if item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Этот лид уже закрыт",
+        )
+    if item.assigned_manager_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Лид уже у другого менеджера",
+        )
+    if item.pool_accepted_at is None:
+        item.pool_accepted_at = datetime.now(timezone.utc)
+        _mark_pool_assignment_accepted(db, item, item.pool_accepted_at)
+        if item.lead_status == LeadStatus.NEW:
+            item.lead_status = LeadStatus.IN_PROGRESS
+        log_audit(
+            db,
+            user=user,
+            entity_type="client_questionnaire",
+            entity_id=item.id,
+            action=AuditAction.UPDATE,
+            field_name="pool_accepted_at",
+            new_value=item.pool_accepted_at.isoformat(),
+        )
+        db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+async def watch_pool_deadlines() -> None:
+    """Фоновая проверка: лид не должен висеть дольше 20 минут без принятия."""
+    import asyncio
+
+    from app.core.database import SessionLocal
+
+    while True:
+        try:
+            await asyncio.sleep(15)
+        except asyncio.CancelledError:
+            raise
+        db = SessionLocal()
+        try:
+            pass_expired_pool_leads(db)
+        except Exception as exc:
+            db.rollback()
+            print(f"WARN: pool deadline check failed: {exc}")
+        finally:
+            db.close()
 
 
 def transfer_pool_lead(
@@ -844,8 +1268,13 @@ def transfer_pool_lead(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Нет активного {missing}",
         )
+    now = datetime.now(timezone.utc)
+    _release_pool_assignment(db, item, item.assigned_manager_id, "transfer", now)
     item.assigned_manager_id = recipient.id
-    item.lead_status = LeadStatus.IN_PROGRESS
+    item.pool_assigned_at = now
+    item.pool_accepted_at = None
+    item.lead_status = LeadStatus.NEW
+    _start_pool_assignment(db, item, recipient.id, now)
     notify(
         db,
         recipient_ids=(recipient.id,),
@@ -1363,6 +1792,9 @@ def create_client_from_questionnaire(
         assigned_manager_id = item.assigned_manager_id
     if item.pool_intake and item.brought_by_id is None and item.created_by_id is not None:
         item.brought_by_id = item.created_by_id
+    if item.pool_intake and item.pool_accepted_at is None:
+        item.pool_accepted_at = datetime.now(timezone.utc)
+        _mark_pool_assignment_accepted(db, item, item.pool_accepted_at)
     if item.pool_intake and item.showed_at is None:
         item.showed_at = datetime.now(timezone.utc)
     client = Client(
@@ -1994,6 +2426,10 @@ def to_questionnaire_response(item: ClientQuestionnaire) -> QuestionnaireRespons
         brought_by_id=item.brought_by_id,
         followup_requested_at=item.followup_requested_at,
         pool_intake=bool(item.pool_intake),
+        pool_assigned_at=_as_utc(item.pool_assigned_at) if item.pool_assigned_at else None,
+        pool_accepted_at=_as_utc(item.pool_accepted_at) if item.pool_accepted_at else None,
+        pool_accept_deadline=pool_accept_deadline(item),
+        pool_pass_count=item.pool_pass_count or 0,
         assigned_manager_id=item.assigned_manager_id,
         assigned_manager_name=(
             item.assigned_manager.full_name if item.assigned_manager is not None else None

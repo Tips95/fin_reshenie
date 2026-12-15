@@ -383,6 +383,10 @@ class QuestionnaireBrief(BaseModel):
     brought_by_id: UUID | None = None
     followup_requested_at: datetime | None = None
     pool_intake: bool = False
+    pool_assigned_at: datetime | None = None
+    pool_accepted_at: datetime | None = None
+    pool_accept_deadline: datetime | None = None
+    pool_pass_count: int = 0
     notes: str | None = None
     assigned_manager_id: UUID | None = None
     assigned_manager_name: str | None = None
@@ -421,6 +425,18 @@ class CallCenterPayoutItem(BaseModel):
 class CallCenterPayouts(BaseModel):
     total_amount: Decimal
     items: list[CallCenterPayoutItem] = Field(default_factory=list)
+
+
+class PoolManagerStat(BaseModel):
+    manager_id: UUID
+    manager_name: str
+    role: str
+    received: int
+    accepted: int
+    missed: int
+    avg_accept_minutes: float | None = None
+    office: int
+    contracts: int
 
 
 class QuestionnaireResponse(QuestionnaireBrief):

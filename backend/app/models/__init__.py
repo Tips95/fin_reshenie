@@ -3,12 +3,14 @@ from app.models.agent_message import AgentMessage
 from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.cash_balance import CashBalance
+from app.models.cash_day_check import CashDayCheck
 from app.models.civil_case import CivilCase, CivilCaseDocument, CivilCaseMovement, CivilCasePayment
 from app.models.client import Client
 from app.models.client_mandatory_payment import ClientMandatoryPayment
 from app.models.client_mandatory_payment_record import ClientMandatoryPaymentRecord
 from app.models.client_questionnaire import (
     ClientQuestionnaire,
+    PoolLeadAssignment,
     QuestionnaireCall,
     QuestionnaireComment,
 )
@@ -34,6 +36,7 @@ __all__ = [
     "AuditLog",
     "Base",
     "CashBalance",
+    "CashDayCheck",
     "Client",
     "CivilCase",
     "CivilCaseDocument",
@@ -54,6 +57,7 @@ __all__ = [
     "Organization",
     "Payment",
     "PaymentSchedule",
+    "PoolLeadAssignment",
     "PricingTier",
     "QuestionnaireCall",
     "QuestionnaireComment",
