@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
+import time
 from base64 import urlsafe_b64encode
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 from uuid import UUID
 
 from cryptography.hazmat.primitives import serialization
@@ -22,6 +24,8 @@ from app.core.config import settings
 from app.models.push_subscription import PushSubscription, VapidKey
 
 PUSH_HINT = "На принятие 20 минут."
+# .local айфон не считает адресом для подписи и отвечает 403.
+PUSH_CONTACT = "https://tips95-fin-reshenie-84a6.twc1.net"
 
 
 def generate_vapid() -> tuple[str, str]:
@@ -109,7 +113,7 @@ def deliver_web_pushes(batch: list[dict]) -> None:
     db = SessionLocal()
     try:
         public, private = get_vapid(db)
-        subject = (settings.VAPID_SUBJECT or "mailto:admin@reshenie.local").strip()
+        subject = push_contact()
         for item in batch:
             rows = list(
                 db.scalars(
@@ -127,6 +131,32 @@ def deliver_web_pushes(batch: list[dict]) -> None:
         db.commit()
     finally:
         db.close()
+
+
+def push_contact() -> str:
+    subject = (settings.VAPID_SUBJECT or "").strip()
+    lowered = subject.lower()
+    if lowered.startswith("https://") and ".local" not in lowered:
+        return subject
+    if lowered.startswith("mailto:") and "@" in subject and not lowered.endswith(".local"):
+        return subject
+    return PUSH_CONTACT
+
+
+def _audience(endpoint: str) -> str:
+    parsed = urlparse(endpoint)
+    host = parsed.hostname or ""
+    if parsed.port and parsed.port not in {80, 443}:
+        host = f"{host}:{parsed.port}"
+    return f"{parsed.scheme}://{host}"
+
+
+def _apple_reason(detail: str) -> str:
+    try:
+        reason = json.loads(detail).get("reason")
+    except Exception:
+        return ""
+    return str(reason or "")
 
 
 def _vapid_signer(private_key: str):
@@ -148,7 +178,11 @@ def _send(db: Session, row: PushSubscription, payload: str, private_key: str, su
             },
             data=payload,
             vapid_private_key=_vapid_signer(private_key),
-            vapid_claims={"sub": subject},
+            vapid_claims={
+                "sub": subject,
+                "aud": _audience(row.endpoint),
+                "exp": int(time.time()) + 12 * 60 * 60,
+            },
             headers={"Urgency": "high"},
             ttl=60 * 60,
             timeout=8,
@@ -167,7 +201,14 @@ def _send(db: Session, row: PushSubscription, payload: str, private_key: str, su
             return "Телефон отписался. Нажмите «Разрешить» ещё раз."
         print(f"WARN: push to device failed: {status_code} {detail or exc}")
         if status_code in {401, 403}:
-            return "Айфон отклонил подпись. Удалите иконку, добавьте сайт заново и нажмите «Разрешить»."
+            reason = _apple_reason(detail)
+            if reason == "VapidPkHashMismatch":
+                return "Ключ на телефоне не совпал с сервером. Нажмите «Разрешить» ещё раз."
+            if reason == "BadJwtToken":
+                return "Айфон не принял подпись сервера. Нажмите «Проверить» ещё раз."
+            if reason:
+                return f"Айфон отклонил уведомление: {reason}."
+            return "Айфон отклонил подпись. Нажмите «Проверить» ещё раз."
         return f"Не доставлено{f' ({status_code})' if status_code else ''}."
     except Exception as exc:
         print(f"WARN: push to device failed: {exc}")
@@ -178,7 +219,7 @@ def _send(db: Session, row: PushSubscription, payload: str, private_key: str, su
 def send_test_push(db: Session, user_id: UUID) -> dict:
     """Проверочный текст на телефоны этого человека."""
     _public, private = get_vapid(db)
-    subject = (settings.VAPID_SUBJECT or "mailto:admin@reshenie.local").strip()
+    subject = push_contact()
     rows = list(db.scalars(select(PushSubscription).where(PushSubscription.user_id == user_id)))
     if not rows:
         return {

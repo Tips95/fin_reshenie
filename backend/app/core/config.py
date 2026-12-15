@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     # Пустые значения — ключи создаются один раз и хранятся в базе.
     VAPID_PUBLIC_KEY: str = ""
     VAPID_PRIVATE_KEY: str = ""
-    VAPID_SUBJECT: str = "mailto:admin@reshenie.local"
+    VAPID_SUBJECT: str = "https://tips95-fin-reshenie-84a6.twc1.net"
 
     @field_validator(
         "GREEN_API_URL",
