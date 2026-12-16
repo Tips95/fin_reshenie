@@ -1,21 +1,15 @@
 """Read-only office views. Do not run list endpoints that mutate queues or schedules."""
 
 from datetime import date, datetime, timedelta, timezone
-from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.time import LOCAL_TZ, local_today, to_local_date
-from app.models.audit_log import AuditLog
 from app.models.civil_case import CivilCase
 from app.models.client import Client
-from app.models.client_mandatory_payment import ClientMandatoryPayment
-from app.models.client_mandatory_payment_record import ClientMandatoryPaymentRecord
 from app.models.client_questionnaire import ClientQuestionnaire as Lead
-from app.models.client_questionnaire import QuestionnaireCall, QuestionnaireComment
 from app.models.collection_event import CollectionEvent
-from app.models.document_collection import DocumentCollection
 from app.models.enums import (
     CivilCaseStage,
     ClientStatus,
@@ -27,7 +21,6 @@ from app.models.enums import (
 )
 from app.models.installment_plan import InstallmentPlan
 from app.models.manager_task import ManagerTask
-from app.models.payment import Payment
 from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
 from app.models.workspace import ClientContractNumber
@@ -110,128 +103,6 @@ def as_local(value: datetime) -> datetime:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(LOCAL_TZ)
-
-
-def timeline(db: Session, user: User, client: Client) -> dict:
-    events = []
-
-    def add(at: date | datetime, kind: str, title: str, text=None, actor=None, **extra):
-        instant = as_local(at) if isinstance(at, datetime) else at
-        events.append(dict(at=instant.isoformat(), kind=kind, title=title, text=text, actor=actor, **extra))
-
-    add(client.created_at, "client", "Создана карточка")
-    if client.contact_note:
-        add(client.contact_note_at or client.updated_at, "comment", "Заметка клиента",
-            client.contact_note, client.contact_note_by)
-
-    plans = select(InstallmentPlan.id).where(InstallmentPlan.client_id == client.id)
-    schedules = select(PaymentSchedule.id).where(PaymentSchedule.installment_plan_id.in_(plans))
-    payments = select(Payment).where(Payment.client_id == client.id, Payment.is_deleted.is_(False))
-    scopes = {
-        "client": (AuditLog.entity_id == client.id, "Карточка"),
-        "installment_plan": (AuditLog.entity_id.in_(plans), "Договор"),
-        "payment_schedule": (AuditLog.entity_id.in_(schedules), "График"),
-        "payment": (AuditLog.entity_id.in_(payments.with_only_columns(Payment.id)), "Платёж"),
-    }
-    if user.role in LEAD_READERS:
-        leads = visible_leads(select(
-            Lead.id, Lead.created_at, Lead.created_by_id, Lead.appointment_at,
-            Lead.appointment_note, Lead.appointment_confirmed_at, Lead.showed_at,
-            Lead.followup_by_id, Lead.converted_at, Lead.converted_by_id,
-        ), user).where(Lead.client_id == client.id)
-        lead_ids = leads.with_only_columns(Lead.id)
-        scopes["client_questionnaire"] = (AuditLog.entity_id.in_(lead_ids), "Анкета")
-        for lead in db.execute(leads):
-            add(lead.created_at, "lead", "Создана анкета", actor=lead.created_by_id)
-            if lead.appointment_at:
-                add(lead.appointment_at, "visit", "Запись на приём", lead.appointment_note)
-            if lead.appointment_confirmed_at:
-                add(lead.appointment_confirmed_at, "visit", "Визит подтверждён", actor=lead.followup_by_id)
-            if lead.showed_at:
-                add(lead.showed_at, "visit", "Клиент пришёл")
-            if lead.converted_at:
-                add(lead.converted_at, "lead", "Лид стал клиентом", actor=lead.converted_by_id)
-        for model in (QuestionnaireCall, QuestionnaireComment):
-            rows = db.scalars(select(model).where(
-                model.organization_id == user.organization_id, model.questionnaire_id.in_(lead_ids)
-            ))
-            for row in rows:
-                if isinstance(row, QuestionnaireCall):
-                    label = "Дозвонились" if row.outcome.value == "answered" else "Нет ответа"
-                    add(row.created_at, "call", label, row.comment, row.created_by_id)
-                else:
-                    add(row.created_at, "comment", "Комментарий к лиду", row.body, row.author_id)
-
-    if user.organization.feature_document_collection:
-        doc = db.scalar(select(DocumentCollection).where(DocumentCollection.client_id == client.id))
-        if doc:
-            scopes["document_collection"] = (AuditLog.entity_id == doc.id, "Сбор документов")
-            add(doc.created_at, "documents", "Открыт сбор документов")
-            if doc.paid_date:
-                add(doc.paid_date, "documents", "Оплачен сбор документов", amount=doc.total_amount)
-
-    for payment in db.scalars(payments):
-        add(payment.payment_date, "payment", "Возврат" if payment.is_refund else "Платёж",
-            payment.comment, payment.created_by, amount=payment.amount)
-    if user.role != UserRole.CALL_CENTER:
-        mandatory = select(ClientMandatoryPayment.id).where(ClientMandatoryPayment.client_id == client.id)
-        records = select(ClientMandatoryPaymentRecord).where(
-            ClientMandatoryPaymentRecord.mandatory_payment_id.in_(mandatory)
-        )
-        scopes["mandatory_payment"] = (AuditLog.entity_id.in_(mandatory), "Обязательный платёж")
-        scopes["mandatory_payment_record"] = (
-            AuditLog.entity_id.in_(records.with_only_columns(ClientMandatoryPaymentRecord.id)),
-            "Взнос",
-        )
-        for record in db.scalars(records):
-            add(record.payment_date, "payment", "Обязательный платёж", amount=record.amount)
-        for event in db.scalars(select(CollectionEvent).where(
-            CollectionEvent.client_id == client.id, CollectionEvent.payment_schedule_id.in_(schedules)
-        )):
-            add(event.created_at, "call" if event.result else "comment",
-                "Звонок по оплате" if event.result else "Контакт по оплате", event.body,
-                event.author_id, result=event.result, promise=event.promised_pay_date,
-                amount=event.promised_amount)
-
-    # Never return audit snapshots wholesale: they can contain unrelated private fields.
-    entries = select(AuditLog).where(
-        AuditLog.organization_id == user.organization_id,
-        or_(*(and_(AuditLog.entity_type == key, condition) for key, (condition, _) in scopes.items())),
-    )
-    moved = set()
-    for entry in db.scalars(entries):
-        field = entry.field_name
-        if entry.entity_type == "payment_schedule" and field in ("deferred_until", "due_date"):
-            if field == "deferred_until":
-                moved.add(entry.entity_id)
-            add(entry.changed_at, "deferral", "Перенос платежа" if entry.new_value else "Отмена переноса",
-                actor=entry.changed_by, previous=entry.old_value, target=entry.new_value)
-        else:
-            add(entry.changed_at, "audit", scopes[entry.entity_type][1],
-                actor=entry.changed_by, action=entry.action, field=field,
-                text=entry.new_value if field == "deferral_comment" else None)
-
-    # Older schedules may not have a corresponding audit row.
-    for schedule in db.scalars(select(PaymentSchedule).where(
-        PaymentSchedule.id.in_(schedules), PaymentSchedule.deferred_until.is_not(None)
-    )):
-        if schedule.id not in moved:
-            add(schedule.deferred_until, "deferral", "Перенесённый платёж", schedule.deferral_comment,
-                previous=schedule.due_date, target=schedule.deferred_until)
-
-    actors = {event["actor"] for event in events if event["actor"]}
-    names = dict(db.execute(select(User.id, User.full_name).where(
-        User.organization_id == user.organization_id, User.id.in_(actors)
-    )).all())
-    for event in events:
-        event["actor"] = names.get(event["actor"])
-    events.sort(key=lambda event: event["at"], reverse=True)
-    number = db.get(ClientContractNumber, client.id)
-    return {
-        "contract_number": number.number if number else None,
-        "can_edit": user.role in EDITORS,
-        "events": events,
-    }
 
 
 def work_today(db: Session, user: User) -> list[dict]:

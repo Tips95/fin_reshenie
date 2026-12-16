@@ -797,6 +797,7 @@ def _start_pool_assignment(
     item: ClientQuestionnaire,
     manager_id: UUID,
     assigned_at: datetime,
+    accepted_at: datetime | None = None,
 ) -> None:
     db.add(
         PoolLeadAssignment(
@@ -805,6 +806,7 @@ def _start_pool_assignment(
             pool_round=item.pool_round,
             manager_id=manager_id,
             assigned_at=assigned_at,
+            accepted_at=accepted_at,
         )
     )
 
@@ -1371,26 +1373,33 @@ def _ensure_open_pool_lead(item: ClientQuestionnaire) -> None:
         )
 
 
-def _move_pool_lead(db: Session, user: User, item: ClientQuestionnaire, recipient: User) -> None:
-    """Отдаёт лид другому человеку и заново запускает 20 минут на принятие."""
+def _move_pool_lead(
+    db: Session,
+    user: User,
+    item: ClientQuestionnaire,
+    recipient: User,
+    *,
+    sticky: bool = False,
+) -> None:
+    """Отдаёт лид другому человеку. Без закрепления снова даёт 20 минут на принятие."""
     now = datetime.now(timezone.utc)
     _release_pool_assignment(db, item, item.assigned_manager_id, "transfer", now)
     item.pool_round += 1
     item.pool_needs_attention = False
     item.assigned_manager_id = recipient.id
     item.pool_assigned_at = now
-    item.pool_accepted_at = None
+    item.pool_accepted_at = now if sticky else None
     item.lead_status = LeadStatus.NEW
     item.next_call_at = None
     item.next_call_time = None
-    _start_pool_assignment(db, item, recipient.id, now)
+    _start_pool_assignment(db, item, recipient.id, now, accepted_at=item.pool_accepted_at)
     notify(
         db,
         recipient_ids=(recipient.id,),
         organization_id=item.organization_id,
         kind="pool_lead",
         title=f"Вам передали лид: {item.full_name}"[:255],
-        body=item.notes,
+        body="Лид закреплён за вами и не уйдёт по таймеру" if sticky else item.notes,
         link="/leads",
         questionnaire_id=item.id,
         actor=user,
@@ -1404,7 +1413,7 @@ def _move_pool_lead(db: Session, user: User, item: ClientQuestionnaire, recipien
         entity_id=item.id,
         action=AuditAction.UPDATE,
         field_name="assigned_manager_id",
-        new_value=recipient.full_name,
+        new_value=f"{recipient.full_name} · закреплён" if sticky else recipient.full_name,
     )
 
 
@@ -1486,6 +1495,61 @@ def reassign_pool_lead(
         )
     _move_pool_lead(db, user, item, recipient)
     db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def pin_pool_lead(
+    db: Session,
+    user: User,
+    questionnaire_id: UUID,
+    manager_id: UUID | None = None,
+) -> ClientQuestionnaire:
+    """Оставляет лид у менеджера: 20 минут больше не передают его дальше."""
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user, for_update=True)
+    _ensure_open_pool_lead(item)
+    target_id = manager_id or item.assigned_manager_id
+    if target_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Выберите менеджера",
+        )
+    if user.role in LEAD_ASSIGN_ROLES:
+        recipient = _desk_manager(db, user, target_id)
+    elif target_id == user.id and item.assigned_manager_id == user.id and user.role in {
+        UserRole.MANAGER,
+        UserRole.HEAD_MANAGER,
+        UserRole.OWNER,
+    }:
+        recipient = user
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Закрепить можно только свой лид",
+        )
+    if recipient is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Выберите менеджера",
+        )
+    if recipient.id != item.assigned_manager_id:
+        _move_pool_lead(db, user, item, recipient, sticky=True)
+    elif item.pool_accepted_at is None:
+        now = datetime.now(timezone.utc)
+        item.pool_accepted_at = now
+        _mark_pool_assignment_accepted(db, item, now)
+        log_audit(
+            db,
+            user=user,
+            entity_type="client_questionnaire",
+            entity_id=item.id,
+            action=AuditAction.UPDATE,
+            field_name="pool_accepted_at",
+            new_value="Закреплён",
+        )
+    db.commit()
+    if recipient.id == user.id:
+        db.refresh(item)
+        return item
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
@@ -2457,7 +2521,7 @@ def assign_questionnaire(
             item.pool_needs_attention = True
             _notify_pool_attention(db, item)
         else:
-            _move_pool_lead(db, user, item, manager)
+            _move_pool_lead(db, user, item, manager, sticky=True)
         db.commit()
         return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
     if payload.manager_id is None:

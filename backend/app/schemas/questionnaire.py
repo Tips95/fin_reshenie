@@ -221,6 +221,12 @@ class PoolLeadReassign(BaseModel):
     manager_id: UUID
 
 
+class PoolLeadPin(BaseModel):
+    """Закрепляет лид за менеджером и останавливает передачу по таймеру."""
+
+    manager_id: UUID | None = None
+
+
 class PoolLeadAccept(BaseModel):
     """Принятие лида в работу только вместе с итогом звонка."""
 

@@ -65,8 +65,8 @@ export default function LeadsPage() {
   }
 
   const subtitle = supervises
-    ? "На принятие 20 минут. Если в очереди нет свободного менеджера, назначьте ответственного вручную."
-    : "Позвоните и запишите итог в течение 20 минут. При недозвоне назначьте следующий звонок.";
+    ? "На принятие 20 минут. Закрепите лид за менеджером, чтобы он не перешёл дальше."
+    : "На принятие 20 минут. Закрепите лид, если берёте его в работу, иначе он уйдёт другому.";
 
   const moveChoices = managers.filter(
     (person) =>
@@ -111,7 +111,7 @@ export default function LeadsPage() {
         title="Передать лид"
         description={
           moving
-            ? `${moving.full_name}. У нового менеджера снова 20 минут, и он записывает итог звонка.`
+            ? `${moving.full_name}. Закреплённый лид не уходит по таймеру. Передача на 20 минут снова запускает очередь.`
             : undefined
         }
         onClose={() => {
@@ -143,6 +143,7 @@ export default function LeadsPage() {
               </Button>
               <Button
                 type="button"
+                variant="secondary"
                 disabled={!managerId || busyId === moving.id}
                 onClick={() => {
                   const lead = moving;
@@ -150,11 +151,26 @@ export default function LeadsPage() {
                   void run(lead.id, async () => {
                     await questionnairesApi.reassignPool(lead.id, managerId);
                     setMoving(null);
-                    setToast({ message: nextName ? `Лид у ${nextName}` : "Лид передан", tone: "success" });
+                    setToast({ message: nextName ? `Лид у ${nextName} на 20 минут` : "Лид передан", tone: "success" });
                   });
                 }}
               >
-                {busyId === moving.id ? "Передача..." : "Передать"}
+                {busyId === moving.id ? "Передача..." : "На 20 минут"}
+              </Button>
+              <Button
+                type="button"
+                disabled={!managerId || busyId === moving.id}
+                onClick={() => {
+                  const lead = moving;
+                  const nextName = moveChoices.find((person) => person.id === managerId)?.full_name;
+                  void run(lead.id, async () => {
+                    await questionnairesApi.pinPool(lead.id, managerId);
+                    setMoving(null);
+                    setToast({ message: nextName ? `Лид закреплён за ${nextName}` : "Лид закреплён", tone: "success" });
+                  });
+                }}
+              >
+                {busyId === moving.id ? "Закрепление..." : "Закрепить"}
               </Button>
             </div>
           </div>
@@ -272,9 +288,26 @@ export default function LeadsPage() {
         actions={(lead) => (
           <>
             {lead.assigned_manager_id === user?.id ? (
-              <Button size="sm" disabled={Boolean(busyId)} onClick={() => setAccepting(lead)}>
-                Итог звонка
-              </Button>
+              <>
+                {!lead.pool_accepted_at && lead.lead_status !== "unqualified" && lead.lead_status !== "converted" ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={Boolean(busyId)}
+                    onClick={() => {
+                      void run(lead.id, async () => {
+                        await questionnairesApi.pinPool(lead.id);
+                        setToast({ message: "Лид закреплён за вами", tone: "success" });
+                      });
+                    }}
+                  >
+                    Закрепить
+                  </Button>
+                ) : null}
+                <Button size="sm" disabled={Boolean(busyId)} onClick={() => setAccepting(lead)}>
+                  Итог звонка
+                </Button>
+              </>
             ) : null}
             {supervises && lead.pool_needs_attention ? (
               <Button size="sm" disabled={Boolean(busyId)} onClick={() => void openMove(lead)}>

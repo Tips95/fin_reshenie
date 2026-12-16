@@ -95,7 +95,7 @@ function LeadTimer({ lead }: { lead: Lead }) {
     return () => window.clearInterval(tick);
   }, [deadline]);
   if (!deadline) {
-    return formatAcceptDelay(lead.pool_assigned_at, lead.pool_accepted_at) || (lead.pool_accepted_at ? "Принят" : "Без таймера");
+    return formatAcceptDelay(lead.pool_assigned_at, lead.pool_accepted_at) || (lead.pool_accepted_at ? "Закреплён" : "Без таймера");
   }
   return (
     <span className={(remainingMs(deadline, now) ?? 0) < 300_000 ? "text-danger" : "text-foreground"}>

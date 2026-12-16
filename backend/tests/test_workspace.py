@@ -17,12 +17,11 @@ from app.api.workspace import router
 from app.core.database import get_db
 from app.core.time import local_today
 from app.models import (
-    AuditLog, Base, CivilCase, Client, ClientQuestionnaire, CollectionEvent, DocumentCollection,
-    InstallmentPlan, ManagerTask, Organization, Payment, PaymentSchedule, QuestionnaireCall,
-    QuestionnaireComment, User,
+    AuditLog, Base, CivilCase, Client, ClientQuestionnaire, CollectionEvent,
+    InstallmentPlan, ManagerTask, Organization, PaymentSchedule, User,
 )
 from app.models.enums import (
-    AuditAction, CollectionCallResult, EngagementStage, LeadCallOutcome, TaskType, UserRole,
+    CollectionCallResult, EngagementStage, TaskType, UserRole,
 )
 
 
@@ -96,13 +95,12 @@ def test_search_and_contract_access(office):
     assert o.db.scalar(select(AuditLog)).field_name == "contract_number"
     for client in (o.foreign, o.hidden, o.archived):
         assert o.http.put(f"clients/{client.id}/contract-number", json=payload).status_code in (403, 404, 409)
-        assert o.http.get(f"clients/{client.id}/timeline").status_code in (403, 404, 409)
+        assert o.http.get(f"clients/{client.id}/contract-number").status_code in (403, 404, 409)
     o.user = o.users[UserRole.COLLECTOR]
     assert names("тест") == ["Тест А", "Тест В"]
     assert o.http.put(path, json=payload).status_code == 403
     o.user = o.users[UserRole.OPERATOR]
     assert names("тест") == ["Тест Л"]
-    assert o.http.get(f"clients/{o.mine.id}/timeline").status_code == 403
     o.user = o.users[UserRole.OWNER]
     assert o.http.put(path, json={"contract_number": None}).status_code == 200
     assert names("ЮР-001") == []
@@ -112,7 +110,7 @@ def test_search_and_contract_access(office):
         assert o.http.post("search", json={"q": "тест"}).status_code == 403
 
 
-def test_timeline_and_personal_promises(office):
+def test_personal_promises(office):
     o = office
     today = local_today()
     collector = o.users[UserRole.COLLECTOR]
@@ -122,33 +120,12 @@ def test_timeline_and_personal_promises(office):
                                promised_pay_date=today, promised_amount=500, promise_paid_baseline=0)
     o.db.add_all([plan, schedule])
     o.db.flush()
-    o.lead.showed_at = o.now
-    o.db.add_all([
-        QuestionnaireCall(organization_id=o.org.id, questionnaire_id=o.lead.id,
-                          outcome=LeadCallOutcome.ANSWERED, comment="Звонок"),
-        QuestionnaireComment(organization_id=o.org.id, questionnaire_id=o.lead.id, body="Комментарий"),
-        QuestionnaireComment(organization_id=o.other.id, questionnaire_id=o.lead.id, body="Чужой"),
-        DocumentCollection(client_id=o.mine.id),
-        Payment(client_id=o.mine.id, payment_date=today, amount=50, created_by=o.user.id),
-        Payment(client_id=o.mine.id, payment_date=today, amount=99, created_by=o.user.id, is_deleted=True),
-        CollectionEvent(client_id=o.mine.id, payment_schedule_id=schedule.id, author_id=collector.id,
-                        result=CollectionCallResult.PROMISED, promised_pay_date=today),
-        AuditLog(organization_id=o.org.id, entity_type="client", entity_id=o.mine.id,
-                 action=AuditAction.UPDATE, changed_by=o.user.id, field_name="phone", old_value="Скрыто"),
-    ])
+    o.db.add(CollectionEvent(
+        client_id=o.mine.id, payment_schedule_id=schedule.id, author_id=collector.id,
+        result=CollectionCallResult.PROMISED, promised_pay_date=today,
+    ))
     o.db.commit()
-    path = f"clients/{o.mine.id}/timeline"
-    response = o.http.get(path)
-    assert response.status_code == 200
-    assert "Чужой" not in response.text and "Скрыто" not in response.text
-    events = response.json()["events"]
-    assert [e["at"] for e in events] == sorted((e["at"] for e in events), reverse=True)
-    assert {"call", "comment", "visit", "documents", "payment", "audit", "deferral"} <= {e["kind"] for e in events}
-    assert len([e for e in events if e["kind"] == "payment"]) == 1
     o.user = collector
-    timeline = o.http.get(path).json()
-    assert not timeline["can_edit"]
-    assert not any(e["kind"] in ("lead", "visit", "comment") for e in timeline["events"])
     assert len(o.http.get("today").json()) == 1
     schedule.paid_amount = 500
     o.db.commit()

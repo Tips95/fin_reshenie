@@ -831,6 +831,11 @@ export const questionnairesApi = {
       method: "POST",
       body: JSON.stringify({ manager_id: managerId }),
     }),
+  pinPool: (id: string, managerId?: string | null) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/pin`, {
+      method: "POST",
+      body: JSON.stringify({ manager_id: managerId ?? null }),
+    }),
   deletePool: (id: string, reason?: string) =>
     apiFetch<void>(`/questionnaires/pool/${id}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`, {
       method: "DELETE",

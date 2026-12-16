@@ -18,6 +18,6 @@ export function formatAcceptDelay(assigned?: string | null, accepted?: string | 
   const ms = new Date(accepted).getTime() - new Date(assigned).getTime();
   if (!Number.isFinite(ms) || ms < 0) return "в работе";
   const minutes = Math.round(ms / 60000);
-  if (minutes < 1) return "принят меньше чем за минуту";
-  return `принят за ${minutes} мин`;
+  if (minutes < 1) return "закреплён меньше чем за минуту";
+  return `закреплён за ${minutes} мин`;
 }

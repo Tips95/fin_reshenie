@@ -25,7 +25,6 @@ from app.services.questionnaires import ensure_bankruptcy_org
 Db = Annotated[Session, Depends(get_db)]
 require_office = require_roles(*(workspace.CLIENT_READERS | workspace.LEAD_READERS | workspace.CIVIL_READERS))
 OfficeUser = Annotated[User, Depends(require_office)]
-Reader = Annotated[User, Depends(require_roles(*workspace.CLIENT_READERS))]
 
 
 def office_context(response: Response, user: OfficeUser) -> None:
@@ -57,10 +56,11 @@ def today(db: Db, user: OfficeUser) -> list[dict]:
     return workspace.work_today(db, user)
 
 
-@router.get("/clients/{client_id}/timeline")
-def client_timeline(client_id: UUID, db: Db, user: Reader) -> dict:
-    client = ensure_client_read_access(db, user, client_id)
-    return workspace.timeline(db, user, client)
+@router.get("/clients/{client_id}/contract-number")
+def get_contract_number(client_id: UUID, db: Db, user: OfficeUser) -> ContractNumber:
+    ensure_client_read_access(db, user, client_id)
+    current = db.get(ClientContractNumber, client_id)
+    return ContractNumber(contract_number=current.number if current else None)
 
 
 @router.put("/clients/{client_id}/contract-number")

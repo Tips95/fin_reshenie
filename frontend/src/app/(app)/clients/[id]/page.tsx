@@ -81,7 +81,7 @@ import { useAuth, getAuthErrorMessage } from "@/modules/auth/AuthProvider";
 import { cn } from "@/lib/cn";
 import { PaymentForm, usePaymentSubmission } from "./PaymentForm";
 import { paymentMethods } from "@/lib/format";
-import { ClientTimeline } from "@/modules/workspace/ClientTimeline";
+import { ContractNumber } from "@/modules/workspace/ContractNumber";
 
 type ClientCardTab = "overview" | "payments" | "documents" | "journal";
 
@@ -2353,7 +2353,7 @@ export default function ClientDetailPage() {
         }
       />
 
-      <ClientTimeline key={client.id} clientId={client.id} />
+      <ContractNumber clientId={client.id} />
 
       {clientTabs.length > 1 ? (
         <div className="flex flex-wrap gap-2">

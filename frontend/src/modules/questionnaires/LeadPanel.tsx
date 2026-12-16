@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { Badge, Button, FormField, Input, Select } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
+import { useAuth } from "@/modules/auth/AuthProvider";
 import {
   addDaysIsoDate,
   formatDate,
@@ -35,6 +36,7 @@ export function LeadPanel({
   onError: (message: string) => void;
   onOpenAction: (kind: Exclude<LeadActionKind, null>) => void;
 }) {
+  const { user } = useAuth();
   const [busy, setBusy] = useState(false);
   const [rebookOpen, setRebookOpen] = useState(false);
   const [rebookDate, setRebookDate] = useState(addDaysIsoDate(1));
@@ -92,9 +94,24 @@ export function LeadPanel({
   async function assign(managerId: string | null) {
     setBusy(true);
     try {
-      onUpdated(await questionnairesApi.assign(item.id, managerId));
+      onUpdated(
+        item.pool_intake && managerId
+          ? await questionnairesApi.pinPool(item.id, managerId)
+          : await questionnairesApi.assign(item.id, managerId),
+      );
     } catch (error) {
       onError(error instanceof ApiRequestError ? error.message : "Не удалось переназначить лид");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pin() {
+    setBusy(true);
+    try {
+      onUpdated(await questionnairesApi.pinPool(item.id));
+    } catch (error) {
+      onError(error instanceof ApiRequestError ? error.message : "Не удалось закрепить лид");
     } finally {
       setBusy(false);
     }
@@ -296,6 +313,15 @@ export function LeadPanel({
           </div>
         </div>
       )}
+
+      {item.pool_intake && openLead && item.pool_accepted_at ? (
+        <p className="text-xs text-muted">Закреплён за менеджером и не уйдёт по таймеру.</p>
+      ) : null}
+      {item.pool_intake && openLead && !item.pool_accepted_at && item.assigned_manager_id === user?.id ? (
+        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void pin()}>
+          {busy ? "Закрепление..." : "Закрепить за собой"}
+        </Button>
+      ) : null}
 
       {canAssign ? (
         <FormField label="Закреплён за менеджером">

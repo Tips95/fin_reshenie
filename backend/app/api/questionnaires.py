@@ -19,6 +19,7 @@ from app.schemas.questionnaire import (
     DeskLeadUpdate,
     PoolLeadAccept,
     PoolLeadCreate,
+    PoolLeadPin,
     PoolLeadReassign,
     PoolLeadTransfer,
     QuestionnaireAppointmentRequest,
@@ -42,6 +43,7 @@ from app.services.questionnaires import (
     confirm_visit,
     create_client_from_questionnaire,
     accept_pool_lead,
+    pin_pool_lead,
     delete_pool_lead,
     create_desk_lead,
     create_pool_lead,
@@ -371,6 +373,17 @@ def post_questionnaire_reopen(
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
     item = reopen_questionnaire(db, current_user, questionnaire_id)
+    return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/pin", response_model=QuestionnaireResponse)
+def post_pool_pin(
+    questionnaire_id: UUID,
+    payload: PoolLeadPin,
+    current_user: User = Depends(_require_lead_user),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    item = pin_pool_lead(db, current_user, questionnaire_id, payload.manager_id)
     return to_questionnaire_response(item)
 
 

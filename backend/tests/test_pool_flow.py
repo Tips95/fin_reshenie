@@ -17,7 +17,7 @@ from app.models import (
 from app.models.enums import EngagementStage, LeadStatus, UserRole
 from app.schemas.civil_case import CivilCaseCreate
 from app.schemas.questionnaire import (
-    PoolLeadAccept, PoolLeadCreate, PoolLeadReassign, PoolLeadTransfer,
+    PoolLeadAccept, PoolLeadCreate, PoolLeadPin, PoolLeadReassign, PoolLeadTransfer,
     QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
 )
 from app.services import questionnaires as leads
@@ -113,6 +113,24 @@ def test_timeout_is_final_once_per_person_per_round(db, team, count):
     assert len(db.scalars(select(PoolLeadAssignment)).all()) == count + 1 + int(count > 1)
 
 
+def test_pin_keeps_the_lead_with_its_manager(db, team):
+    operator, manager, owner = team
+    other = staff(db, UserRole.MANAGER, "Б", owner.organization)
+    item = new_lead(db, operator)
+    assert item.assigned_manager_id == manager.id
+    item = leads.pin_pool_lead(db, manager, item.id)
+    assert item.pool_accepted_at and leads.pool_accept_deadline(item) is None
+    assert expire(db, item) == 0 and item.assigned_manager_id == manager.id
+    with pytest.raises(HTTPException) as error:
+        leads.pin_pool_lead(db, other, item.id, other.id)
+    assert error.value.status_code == 404
+    item = leads.pin_pool_lead(db, owner, item.id, PoolLeadPin(manager_id=other.id).manager_id)
+    assert item.assigned_manager_id == other.id and item.pool_accepted_at
+    assert expire(db, item) == 0 and item.assigned_manager_id == other.id
+    again = leads.pin_pool_lead(db, other, item.id)
+    assert again.assigned_manager_id == other.id and again.pool_accepted_at
+
+
 def test_schedule_and_manual_owner(db, team, monkeypatch):
     operator, manager, owner = team
     monday = datetime(2026, 12, 14, 9, tzinfo=LOCAL_TZ)
@@ -138,7 +156,7 @@ def test_manual_assign_close_and_reopen_keep_separate_history(db, team):
     item = new_lead(db, operator)
     assert expire(db, item) == 0
     item = leads.assign_questionnaire(db, owner, item.id, QuestionnaireAssignRequest(manager_id=manager.id))
-    assert not item.pool_needs_attention and leads.pool_accept_deadline(item)
+    assert not item.pool_needs_attention and item.pool_accepted_at and leads.pool_accept_deadline(item) is None
     item = leads.mark_questionnaire_unqualified(db, manager, item.id, QuestionnaireUnqualifyRequest(reason="Отказ"))
     assert get_pool_leads(owner, db) == []
     assert item.unqualified_reason == "Отказ" and not leads.pool_accept_deadline(item)
