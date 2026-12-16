@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.time import local_today
 from app.models.client import Client
 from app.models.enums import ClientStatus, EngagementStage, OrganizationType, UserRole
 from app.models.installment_plan import InstallmentPlan
@@ -59,6 +60,8 @@ def ensure_client_read_access(db: Session, user: User, client_id: UUID) -> Clien
     client = get_organization_client(db, client_id=client_id, organization_id=user.organization_id)
     if user.role == UserRole.MANAGER and not manager_can_access_client(client, user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к клиенту")
+    if client.archived_at is not None:
+        raise HTTPException(status_code=409, detail="Клиент в архиве. Руководитель может восстановить его в разделе «Договоры».")
     return client
 
 
@@ -90,9 +93,11 @@ def ensure_bankruptcy_client_module(user: User) -> None:
         )
 
 
-def apply_client_visibility_filter(stmt: Select, user: User) -> Select:
+def apply_client_visibility_filter(stmt: Select, user: User, *, include_archived: bool = False) -> Select:
     ensure_bankruptcy_client_module(user)
     stmt = stmt.where(Client.organization_id == user.organization_id, Client.is_deleted.is_(False))
+    if not include_archived:
+        stmt = stmt.where(Client.archived_at.is_(None))
     if user.role == UserRole.MANAGER:
         stmt = stmt.where(
             or_(
@@ -282,6 +287,18 @@ def get_installment_plan_for_client(
     return plan
 
 
+def active_overdue_client_ids(db: Session, client_ids: list[UUID]) -> set[UUID]:
+    return {
+        client_id
+        for client_id, status in db.execute(
+            select(Client.id, Client.status).where(
+                Client.id.in_(client_ids), Client.is_deleted.is_(False), Client.archived_at.is_(None)
+            )
+        )
+        if status not in _INACTIVE_OVERDUE_STATUSES
+    }
+
+
 def clients_overdue_map(
     db: Session,
     client_ids: list[UUID],
@@ -291,36 +308,22 @@ def clients_overdue_map(
     if not client_ids:
         return {}
 
-    check_date = today or date.today()
-    inactive_ids = {
-        row_id
-        for row_id, row_status in db.execute(
-            select(Client.id, Client.status).where(Client.id.in_(client_ids))
-        )
-        if row_status in _INACTIVE_OVERDUE_STATUSES
-    }
+    check_date = today or local_today()
+    active_ids = active_overdue_client_ids(db, client_ids)
 
     schedules_by_client: dict[UUID, list[PaymentSchedule]] = defaultdict(list)
     rows = db.execute(
         select(InstallmentPlan.client_id, PaymentSchedule)
         .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
-        .where(InstallmentPlan.client_id.in_(client_ids))
+        .where(InstallmentPlan.client_id.in_(active_ids), InstallmentPlan.is_current())
     )
     for client_id, schedule in rows:
         schedules_by_client[client_id].append(schedule)
 
-    from app.services.schedule_management import carry_small_schedule_remainders
-
-    carry_small_schedule_remainders(
-        db,
-        [item for group in schedules_by_client.values() for item in group],
-        persist=True,
-    )
-
     return {
         client_id: (
             False
-            if client_id in inactive_ids
+            if client_id not in active_ids
             else any(
                 is_schedule_overdue(schedule, check_date)
                 for schedule in schedules_by_client.get(client_id, [])

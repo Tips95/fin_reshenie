@@ -26,6 +26,7 @@ class PaymentScheduleResponse(BaseModel):
     last_call_result: CollectionCallResult | None = None
     last_call_at: datetime | None = None
     promised_pay_date: date | None = None
+    promised_amount: Decimal | None = None
     collection_events: list[CollectionEventResponse] = []
 
 

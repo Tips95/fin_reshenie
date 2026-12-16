@@ -5,10 +5,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import CivilCaseDocumentKind, CivilCaseStage
+from app.schemas.payment import PaymentMethod
 from app.services.validation import validate_full_name, validate_phone_required
 
 
 class CivilCaseCreate(BaseModel):
+    questionnaire_id: UUID | None = None
     full_name: str = Field(min_length=1, max_length=255)
     phone: str = Field(min_length=1, max_length=32)
     price: Decimal = Field(gt=0, decimal_places=2)
@@ -97,7 +99,9 @@ class CivilCaseMovementCreate(BaseModel):
 
 
 class CivilCasePaymentCreate(BaseModel):
-    amount: Decimal = Field(gt=0, decimal_places=2)
+    operation_id: UUID | None = None
+    payment_method: PaymentMethod = "unknown"
+    amount: Decimal = Field(gt=0, decimal_places=2, max_digits=12)
     payment_date: date
     comment: str | None = Field(default=None, max_length=1000)
 
@@ -114,6 +118,7 @@ class CivilCasePaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    payment_method: PaymentMethod = "unknown"
     amount: Decimal
     payment_date: date
     comment: str | None = None
@@ -155,6 +160,7 @@ class CivilCaseBrief(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    questionnaire_id: UUID | None = None
     full_name: str
     phone: str
     price: Decimal

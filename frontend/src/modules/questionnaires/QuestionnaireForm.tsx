@@ -1,10 +1,14 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button, FormField, Input, PhoneInput } from "@/components/ui";
+import { apiFetch, ApiRequestError } from "@/lib/api-client";
 import { filterDecimalInput, filterPersonName, hasErrors } from "@/lib/validation";
-import { addDaysIsoDate, todayIsoDate } from "@/lib/format";
+import { addDaysIsoDate, formatDateTime, todayIsoDate } from "@/lib/format";
+import { canUseQuestionnaires, isCallOperator, isRemoteAgent } from "@/lib/organization-features";
+import { useAuth } from "@/modules/auth/AuthProvider";
 import {
   addDebtRow,
   hadRegisteredMarriage,
@@ -23,6 +27,142 @@ import {
   fieldClass,
   textareaClass,
 } from "@/modules/questionnaires/form-ui";
+
+type DraftStamp = { version: string; updated_at: string };
+type Draft = DraftStamp & { data: Partial<QuestionnaireFormValue> };
+
+function DraftBar({ path, value, dirty, saving, restore }: {
+  path: string;
+  value: QuestionnaireFormValue;
+  dirty: boolean;
+  saving: boolean;
+  restore: (form: QuestionnaireFormValue) => void;
+}) {
+  const [pending, setPending] = useState<Draft | null>(null);
+  const [ready, setReady] = useState(false);
+  const [savedAt, setSavedAt] = useState("");
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const version = useRef<string | null>(null);
+  const baseline = useRef(value);
+  const skipped = useRef<QuestionnaireFormValue | null>(null);
+  const queue = useRef(Promise.resolve());
+  const flush = useRef<(() => void) | null>(null);
+  const wasDirty = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch<Draft | null>(path, { signal: controller.signal })
+      .then((draft) => {
+        if (controller.signal.aborted) return;
+        version.current = draft?.version ?? null;
+        setPending(draft);
+        setSavedAt(draft?.updated_at ?? "");
+        setReady(true);
+        setError("");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError("Не удалось проверить черновик. Автосохранение приостановлено.");
+      });
+    return () => controller.abort();
+  }, [path, reload]);
+
+  // Serialize updates and deletion, including a submit while autosave is in flight.
+  const write = useCallback((data: Partial<QuestionnaireFormValue> | null) => {
+    setBusy(true);
+    const request = queue.current.then(async () => {
+      if (data) {
+        const stamp = await apiFetch<DraftStamp>(path, {
+          method: "PUT",
+          body: JSON.stringify({ version: version.current, data }),
+        });
+        version.current = stamp.version;
+        setSavedAt(stamp.updated_at);
+      } else if (version.current) {
+        await apiFetch(`${path}?version=${version.current}`, { method: "DELETE" });
+        version.current = null;
+        setSavedAt("");
+        setPending(null);
+      }
+      setError("");
+    }).catch((cause) => {
+      setReady(false);
+      setError(cause instanceof ApiRequestError && cause.status === 409
+        ? cause.message : "Не удалось обновить черновик. Изменения остались в форме.");
+    }).finally(() => {
+      if (queue.current === request) setBusy(false);
+    });
+    queue.current = request;
+  }, [path]);
+
+  useEffect(() => {
+    function sendPending() { flush.current?.(); }
+    window.addEventListener("pagehide", sendPending);
+    return () => {
+      window.removeEventListener("pagehide", sendPending);
+      sendPending();
+    };
+  }, []);
+
+  useEffect(() => {
+    flush.current = null;
+    if (!dirty) {
+      baseline.current = value;
+      if (wasDirty.current && !pending) write(null);
+      wasDirty.current = false;
+      return;
+    }
+    if (!ready || pending || skipped.current === value) return;
+    wasDirty.current = true;
+    // Only store edited fields. Never restore a stale client link or lead-panel appointment.
+    const changes = Object.fromEntries(Object.entries(value).filter(([key, field]) => {
+      if (key === "client_id") return false;
+      if (!path.endsWith("/new") && key.startsWith("appointment_")) return false;
+      return JSON.stringify(field) !== JSON.stringify(baseline.current[key as keyof QuestionnaireFormValue]);
+    }));
+    flush.current = () => {
+      flush.current = null;
+      write(Object.keys(changes).length ? changes : null);
+    };
+    const timer = window.setTimeout(() => flush.current?.(), 700);
+    return () => window.clearTimeout(timer);
+  }, [dirty, path, pending, ready, value, write]);
+
+  if (!ready && !error) return null;
+  if (!error && !dirty && !savedAt && !busy) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+      <span role="status" className="mr-auto text-muted">
+        {error || (busy ? "Обновляем черновик…" : pending ? `Есть черновик от ${formatDateTime(savedAt)}`
+          : savedAt ? `Черновик сохранён ${formatDateTime(savedAt)}` : "Черновик виден только вам")}
+      </span>
+      {error ? (
+        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setReload((n) => n + 1)}>
+          Проверить снова
+        </Button>
+      ) : (
+        <>
+          {pending && (
+            <Button type="button" size="sm" disabled={saving || busy} onClick={() => {
+              if (dirty && !window.confirm("Заменить изменённые поля данными черновика?")) return;
+              restore({ ...value, ...pending.data, client_id: value.client_id });
+              setPending(null);
+            }}>Восстановить</Button>
+          )}
+          {savedAt && (
+            <Button type="button" size="sm" variant="ghost" disabled={saving || busy} onClick={() => {
+              if (!window.confirm("Удалить черновик? Заполненные поля останутся в форме.")) return;
+              skipped.current = value;
+              flush.current = null;
+              write(null);
+            }}>Удалить черновик</Button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 export function QuestionnaireForm({
   value,
@@ -48,6 +188,10 @@ export function QuestionnaireForm({
   hideHistoryHint?: boolean;
 }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const { user } = useAuth();
+  const { id } = useParams<{ id?: string }>();
+  const draftPath = user && canUseQuestionnaires(user) && !isRemoteAgent(user) && !isCallOperator(user)
+    ? `/workspace/drafts/${user.id}/questionnaires/${id ?? "new"}` : null;
   const married = hasSpouse(value);
   const showSpouseProperty = hadRegisteredMarriage(value);
   const showEncumbrance = hasAnyProperty(value);
@@ -116,6 +260,10 @@ export function QuestionnaireForm({
         onSubmit();
       }}
     >
+      {draftPath && (
+        <DraftBar key={draftPath} path={draftPath} value={value} dirty={dirty} saving={saving}
+          restore={(form) => { setErrors({}); onChange(form); }} />
+      )}
       {hasErrors(errors) ? (
         <p className="alert-danger">Проверьте подсвеченные поля — остальное можно оставить пустым.</p>
       ) : null}

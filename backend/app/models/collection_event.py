@@ -1,7 +1,8 @@
 import uuid
 from datetime import date
+from decimal import Decimal
 
-from sqlalchemy import Date, Enum, ForeignKey, Index, Text
+from sqlalchemy import Date, Enum, ForeignKey, Index, Numeric, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
@@ -42,6 +43,7 @@ class CollectionEvent(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
         nullable=True,
     )
     promised_pay_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    promised_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     author: Mapped["User | None"] = relationship(foreign_keys=[author_id])

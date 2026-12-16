@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import settings
 from app.core.database import get_db
 from app.main import app
-from app.models import Base, Client, Payment
+from app.models import Base, Client, InstallmentPlan, Payment, PaymentSchedule
 from app.core.time import local_today
 from app.models.enums import EngagementStage
 from app.services import agent_ranking
@@ -638,11 +638,11 @@ class TestNotifications:
         ]
         assert "Когда можно привести?" in items[0]["body"]
         assert all(item["link"] == f"/questionnaires/{lead['id']}" for item in items)
-        assert api.get(f"{API}/notifications/unread-count", headers=curator).json() == {"count": 3}
+        assert api.get(f"{API}/notifications/unread-count", headers=curator).json() == {"count": 3, "today_count": 0}
 
         left = api.post(f"{API}/notifications/read", headers=curator, json={"ids": [items[0]["id"]]})
-        assert left.json() == {"count": 2}
-        assert api.post(f"{API}/notifications/read", headers=curator, json={}).json() == {"count": 0}
+        assert left.json() == {"count": 2, "today_count": 0}
+        assert api.post(f"{API}/notifications/read", headers=curator, json={}).json() == {"count": 0, "today_count": 0}
 
     def test_agent_hears_back_from_office(self, api, office):
         _, agent = _approved_agent(api, office)
@@ -700,12 +700,19 @@ class TestRanking:
         client = db.get(Client, uuid.UUID(client_id))
         client.engagement_stage = EngagementStage.BANKRUPTCY
         client.contract_date = day
+        db.add(InstallmentPlan(
+            client_id=client.id, start_date=day, total_amount=Decimal("15000"), total_months=1,
+            payment_schedules=[PaymentSchedule(
+                month_number=1, due_date=day, planned_amount=Decimal("15000"),
+            )],
+        ))
         db.commit()
         db.close()
         response = api.post(
             f"{API}/payments",
             headers=office["owner"],
-            json={"client_id": client_id, "amount": "15000.00", "payment_date": day.isoformat()},
+            json={"client_id": client_id, "amount": "15000.00", "payment_date": day.isoformat(),
+                  "operation_id": str(uuid.uuid4())},
         )
         assert response.status_code == 201, response.text
 
@@ -822,7 +829,9 @@ class TestAgentPayouts:
         ).json()
         assert managers["clients_count"] == 0
 
-    def test_first_payment_earns_five_thousand_each(self, api, office, session_factory):
+    def test_first_payment_earns_five_thousand_each(self, api, office, session_factory, monkeypatch):
+        # Здесь проверяется только комиссия, до подведения итогов месяца.
+        monkeypatch.setattr(agent_ranking, "local_today", lambda: date(2026, 11, 10))
         agent_id, agent, client_id = self._contract_with_payment(
             api, office, session_factory, paid=True
         )
@@ -850,3 +859,9 @@ class TestAgentPayouts:
         overview = api.get(f"{API}/agents/me/overview", headers=agent).json()
         assert overview["leads"][0]["stage"] == "paid_out"
         assert Decimal(overview["to_pay_total"]) == 0
+
+        monkeypatch.setattr(agent_ranking, "local_today", lambda: date(2026, 12, 1))
+        closed = api.get(f"{API}/agents/commissions?month=2026-11", headers=office["owner"]).json()
+        assert Decimal(closed["total_amount"]) == Decimal("35000")
+        assert Decimal(closed["paid_amount"]) == Decimal("5000")
+        assert Decimal(closed["to_pay_amount"]) == Decimal("30000")

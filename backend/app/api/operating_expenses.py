@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.models.enums import AuditAction, ExpenseCategory, ExpenseGroup
 from app.models.expense_payment import ExpensePayment
 from app.models.one_time_expense import OneTimeExpense
-from app.models.operating_expense import OperatingExpense
+from app.models.operating_expense import ExpenseBudget, OperatingExpense
 from app.models.user import User
 from app.schemas.expense_payment import (
     ExpensePaymentCreate,
@@ -30,6 +30,8 @@ from app.schemas.operating_expense import (
     OperatingExpenseUpdate,
 )
 from app.services.audit import log_audit
+from app.services.cash_day import notify_cash_correction
+from app.services.expense_totals import expense_plan
 from app.services.phone import month_bounds
 
 router = APIRouter()
@@ -89,17 +91,33 @@ def _normalize_period_month(value: date) -> date:
     return value.replace(day=1)
 
 
+def _budget_month(period_month: str | None) -> date:
+    if period_month is None:
+        return date.today().replace(day=1)
+    try:
+        return date.fromisoformat(f"{period_month}-01")
+    except ValueError:
+        raise HTTPException(422, "Укажите месяц в формате ГГГГ-ММ") from None
+
+
+def _response(expense: OperatingExpense, budget: ExpenseBudget | None) -> OperatingExpenseResponse:
+    item = OperatingExpenseResponse.model_validate(expense)
+    if budget is not None:
+        item.amount = budget.amount
+        item.is_active = budget.is_active
+    return item
+
+
 @router.get("", response_model=list[OperatingExpenseResponse])
 def list_operating_expenses(
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
-) -> list[OperatingExpense]:
-    stmt = (
-        select(OperatingExpense)
-        .where(OperatingExpense.organization_id == current_user.organization_id)
-        .order_by(OperatingExpense.sort_order, OperatingExpense.name)
+    period_month: str | None = None,
+) -> list[OperatingExpenseResponse]:
+    stmt = expense_plan(current_user.organization_id, _budget_month(period_month)).order_by(
+        OperatingExpense.sort_order, OperatingExpense.name
     )
-    return list(db.scalars(stmt))
+    return [_response(expense, budget) for expense, budget in db.execute(stmt)]
 
 
 @router.post("", response_model=OperatingExpenseResponse, status_code=status.HTTP_201_CREATED)
@@ -107,7 +125,9 @@ def create_operating_expense(
     payload: OperatingExpenseCreate,
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
+    period_month: str | None = None,
 ) -> OperatingExpense:
+    month = _budget_month(period_month)
     data = payload.model_dump()
     data["expense_group"] = _default_expense_group(payload.category)
     expense = OperatingExpense(
@@ -116,6 +136,9 @@ def create_operating_expense(
     )
     db.add(expense)
     db.flush()
+    db.add(ExpenseBudget(
+        expense_id=expense.id, effective_month=month, amount=expense.amount, is_active=expense.is_active
+    ))
 
     log_audit(
         db,
@@ -191,7 +214,7 @@ def create_expense_payment(
         expense_id=expense.id,
         amount=payload.amount,
         payment_date=payload.payment_date,
-        period_month=payload.period_month,
+        period_month=_normalize_period_month(payload.period_month),
         comment=payload.comment,
         created_by=current_user.id,
     )
@@ -204,6 +227,7 @@ def create_expense_payment(
         entity_id=payment.id,
         action=AuditAction.CREATE,
     )
+    notify_cash_correction(db, current_user, payment.payment_date)
     db.commit()
     db.refresh(payment)
     return payment
@@ -219,6 +243,7 @@ def update_expense_payment(
     payment = get_organization_payment(
         db, payment_id=payment_id, organization_id=current_user.organization_id
     )
+    previous_day = payment.payment_date
     updates = payload.model_dump(exclude_unset=True)
 
     for field, value in updates.items():
@@ -236,9 +261,65 @@ def update_expense_payment(
             )
             setattr(payment, field, value)
 
+    if db.is_modified(payment):
+        notify_cash_correction(db, current_user, previous_day, payment.payment_date)
     db.commit()
     db.refresh(payment)
     return payment
+
+
+def _change_budget(
+    db: Session, user: User, expense_id: UUID, month: date, updates: dict, *, deleting: bool = False
+) -> OperatingExpenseResponse:
+    expense = db.scalar(
+        select(OperatingExpense).where(
+            OperatingExpense.id == expense_id, OperatingExpense.organization_id == user.organization_id
+        ).with_for_update()
+    )
+    if expense is None:
+        raise HTTPException(404, "Расход не найден")
+    versions = list(db.scalars(
+        select(ExpenseBudget).where(ExpenseBudget.expense_id == expense_id)
+        .order_by(ExpenseBudget.effective_month.desc())
+    ))
+    if not versions:
+        # Стартовые шаблоны без версий прежде действовали во всех месяцах.
+        baseline = ExpenseBudget(
+            expense_id=expense.id, effective_month=date.min,
+            amount=expense.amount, is_active=expense.is_active,
+        )
+        db.add(baseline)
+        versions.append(baseline)
+    current = next((row for row in versions if row.effective_month <= month), None)
+    if current is None:
+        raise HTTPException(409, "Статья ещё не действовала в выбранном месяце")
+
+    for field, value in updates.items():
+        if value is None and field != "pay_day":
+            raise HTTPException(422, "Заполните обязательные поля статьи")
+        target = current if field in ("amount", "is_active") else expense
+        old_value = getattr(target, field)
+        if old_value == value:
+            continue
+        if target is current and current.effective_month != month:
+            current = ExpenseBudget(
+                expense_id=expense.id, effective_month=month,
+                amount=current.amount, is_active=current.is_active,
+            )
+            db.add(current)
+            target = current
+        log_audit(
+            db, user=user, entity_type="operating_expense", entity_id=expense.id,
+            action=AuditAction.DELETE if deleting else AuditAction.UPDATE,
+            field_name=field, old_value=old_value, new_value=value,
+        )
+        setattr(target, field, value)
+
+    # Не затираем более позднюю редакцию при исправлении старого периода.
+    if month >= versions[0].effective_month:
+        expense.amount, expense.is_active = current.amount, current.is_active
+    db.commit()
+    return _response(expense, current)
 
 
 @router.patch("/{expense_id}", response_model=OperatingExpenseResponse)
@@ -247,30 +328,11 @@ def update_operating_expense(
     payload: OperatingExpenseUpdate,
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
-) -> OperatingExpense:
-    expense = get_organization_expense(
-        db, expense_id=expense_id, organization_id=current_user.organization_id
+    period_month: str | None = None,
+) -> OperatingExpenseResponse:
+    return _change_budget(
+        db, current_user, expense_id, _budget_month(period_month), payload.model_dump(exclude_unset=True)
     )
-    updates = payload.model_dump(exclude_unset=True)
-
-    for field, value in updates.items():
-        old_value = getattr(expense, field)
-        if old_value != value:
-            log_audit(
-                db,
-                user=current_user,
-                entity_type="operating_expense",
-                entity_id=expense.id,
-                action=AuditAction.UPDATE,
-                field_name=field,
-                old_value=old_value,
-                new_value=value,
-            )
-            setattr(expense, field, value)
-
-    db.commit()
-    db.refresh(expense)
-    return expense
 
 
 @router.delete("/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -278,23 +340,9 @@ def delete_operating_expense(
     expense_id: UUID,
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
+    period_month: str | None = None,
 ) -> None:
-    expense = get_organization_expense(
-        db, expense_id=expense_id, organization_id=current_user.organization_id
-    )
-    expense.is_active = False
-
-    log_audit(
-        db,
-        user=current_user,
-        entity_type="operating_expense",
-        entity_id=expense.id,
-        action=AuditAction.DELETE,
-        field_name="is_active",
-        old_value=True,
-        new_value=False,
-    )
-    db.commit()
+    _change_budget(db, current_user, expense_id, _budget_month(period_month), {"is_active": False}, deleting=True)
 
 
 @router.get("/one-time", response_model=list[OneTimeExpenseListResponse])
@@ -361,6 +409,7 @@ def create_one_time_expense(
         entity_id=expense.id,
         action=AuditAction.CREATE,
     )
+    notify_cash_correction(db, current_user, expense.expense_date)
     db.commit()
     db.refresh(expense)
     return expense
@@ -376,6 +425,7 @@ def update_one_time_expense(
     expense = get_organization_one_time_expense(
         db, expense_id=expense_id, organization_id=current_user.organization_id
     )
+    previous_day = expense.expense_date
     updates = payload.model_dump(exclude_unset=True)
     if "name" in updates and updates["name"] is not None:
         updates["name"] = updates["name"].strip()
@@ -397,6 +447,8 @@ def update_one_time_expense(
             )
             setattr(expense, field, value)
 
+    if db.is_modified(expense):
+        notify_cash_correction(db, current_user, previous_day, expense.expense_date)
     db.commit()
     db.refresh(expense)
     return expense
@@ -418,5 +470,6 @@ def delete_one_time_expense(
         entity_id=expense.id,
         action=AuditAction.DELETE,
     )
+    notify_cash_correction(db, current_user, expense.expense_date)
     db.delete(expense)
     db.commit()

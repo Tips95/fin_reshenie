@@ -33,14 +33,18 @@ async def lifespan(_: FastAPI):
             db.close()
 
     from app.services.questionnaires import watch_pool_deadlines
+    from app.services.web_push import watch_web_pushes
 
-    watcher = asyncio.create_task(watch_pool_deadlines())
-    yield
-    watcher.cancel()
+    watchers = [
+        asyncio.create_task(watch_pool_deadlines(), name="lead-deadlines"),
+        asyncio.create_task(watch_web_pushes(), name="push-delivery"),
+    ]
     try:
-        await watcher
-    except asyncio.CancelledError:
-        pass
+        yield
+    finally:
+        for watcher in watchers:
+            watcher.cancel()
+        await asyncio.gather(*watchers, return_exceptions=True)
 
 
 app = FastAPI(
@@ -78,5 +82,6 @@ def health_check() -> dict[str, str]:
 
     return {
         "status": "ok",
+        "version": settings.VERSION,
         "green_api": "configured" if is_green_api_configured() else "missing",
     }

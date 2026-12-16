@@ -1,11 +1,11 @@
 """Операционный дашборд коллектора: ожидания месяца, просрочки, обещания."""
 
-from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.time import local_today
 from app.models.client import Client
 from app.models.installment_plan import InstallmentPlan
 from app.models.payment import Payment
@@ -31,7 +31,7 @@ def get_collector_dashboard(
     *,
     month: str | None = None,
 ) -> CollectorDashboard:
-    today = date.today()
+    today = local_today()
     period_month, month_start, month_end, is_current_month = _resolve_period(month, today)
 
     clients = list(
@@ -59,7 +59,7 @@ def get_collector_dashboard(
     schedule_rows = db.execute(
         select(InstallmentPlan.client_id, PaymentSchedule)
         .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
-        .where(InstallmentPlan.client_id.in_(client_ids))
+        .where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current())
     ).all()
 
     for client_id, schedule in schedule_rows:
@@ -128,16 +128,23 @@ def get_collector_dashboard(
                 last_call_result=summary["last_call_result"],
             )
         )
-        if summary["promised_pay_date"] == today:
+        today_rows = [row for row in summary["overdue_items"] if row.pending_promise_date == today]
+        if today_rows:
+            today_row = today_rows[0]
             promised_today.append(
                 CollectorPromisedTodayItem(
                     client_id=client.id,
                     full_name=client.full_name,
                     phone=client.phone,
                     overdue_amount=summary["overdue_amount"],
-                    promised_pay_date=summary["promised_pay_date"],
-                    payment_schedule_id=summary["payment_schedule_id"],
-                    manager_note=summary["manager_note"],
+                    promised_pay_date=today,
+                    promised_amount=(
+                        sum(row.promised_amount for row in today_rows)
+                        if all(row.promised_amount is not None for row in today_rows)
+                        else None
+                    ),
+                    payment_schedule_id=today_row.id,
+                    manager_note=today_row.manager_note,
                 )
             )
 

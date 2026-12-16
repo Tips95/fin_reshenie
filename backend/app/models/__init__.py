@@ -21,15 +21,17 @@ from app.models.manager_task import ManagerTask
 from app.models.notification import Notification
 from app.models.expense_payment import ExpensePayment
 from app.models.one_time_expense import OneTimeExpense
-from app.models.operating_expense import OperatingExpense
+from app.models.operating_expense import ExpenseBudget, OperatingExpense
 from app.models.organization import Organization
-from app.models.payment import Payment
-from app.models.push_subscription import PushSubscription, VapidKey
+from app.models.payment import Payment, PaymentAllocation
+from app.models.payroll import FinanceSnapshot, PayrollCoverage, PayrollEntry
+from app.models.push_subscription import PushDelivery, PushSubscription, VapidKey
 from app.models.payment_schedule import PaymentSchedule
 from app.models.pricing_tier import PricingTier
 from app.models.user import User
 from app.models.installment_plan import InstallmentPlan
 from app.models.whatsapp_reminder_log import WhatsappReminderLog
+from app.models.workspace import ClientContractNumber, WorkspaceDraft
 
 __all__ = [
     "AgentAward",
@@ -39,6 +41,7 @@ __all__ = [
     "CashBalance",
     "CashDayCheck",
     "Client",
+    "ClientContractNumber",
     "CivilCase",
     "CivilCaseDocument",
     "CivilCaseMovement",
@@ -53,17 +56,24 @@ __all__ = [
     "ManagerTask",
     "Notification",
     "ExpensePayment",
+    "ExpenseBudget",
+    "FinanceSnapshot",
     "OneTimeExpense",
     "OperatingExpense",
     "Organization",
     "Payment",
+    "PaymentAllocation",
+    "PayrollCoverage",
+    "PayrollEntry",
     "PaymentSchedule",
     "PoolLeadAssignment",
     "PricingTier",
+    "PushDelivery",
     "PushSubscription",
     "VapidKey",
     "QuestionnaireCall",
     "QuestionnaireComment",
     "User",
     "WhatsappReminderLog",
+    "WorkspaceDraft",
 ]

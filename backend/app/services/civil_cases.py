@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.civil_case import CivilCase, CivilCaseDocument, CivilCaseMovement, CivilCasePayment
@@ -19,6 +19,7 @@ from app.models.enums import (
     parse_user_role,
 )
 from app.models.user import User
+from app.services.cash_day import notify_cash_correction
 from app.schemas.civil_case import (
     CivilCaseBrief,
     CivilCaseCreate,
@@ -39,6 +40,7 @@ from app.services.file_storage import (
     delete_storage_key,
     save_bytes_best_effort,
 )
+from app.services.questionnaires import finish_lead_conversion, lead_for_conversion
 
 
 INTAKE_FIELDS = {
@@ -296,11 +298,13 @@ def brought_by_id_for_phone(db: Session, organization_id: UUID, phone: str) -> U
     """Явка с признаком колл-центра на лиде с тем же телефоном."""
     if not (phone or "").strip():
         return None
-    rows = db.scalars(
-        select(ClientQuestionnaire)
+    rows = db.execute(
+        select(ClientQuestionnaire.phone, ClientQuestionnaire.brought_by_id)
         .where(
             ClientQuestionnaire.organization_id == organization_id,
             ClientQuestionnaire.brought_by_id.is_not(None),
+            ClientQuestionnaire.archived_at.is_(None),
+            ClientQuestionnaire.civil_case_id.is_(None),
         )
         .order_by(ClientQuestionnaire.updated_at.desc())
     )
@@ -311,7 +315,7 @@ def brought_by_id_for_phone(db: Session, organization_id: UUID, phone: str) -> U
 
 
 def _attach_call_center(db: Session, case: CivilCase) -> None:
-    if case.brought_by_id is not None:
+    if case.brought_by_id is not None or case.questionnaire_id is not None:
         return
     found = brought_by_id_for_phone(db, case.organization_id, case.phone)
     if found is not None:
@@ -333,8 +337,14 @@ def create_civil_case(db: Session, user: User, payload: CivilCaseCreate) -> Civi
         organization_id=user.organization_id,
         manager_id=payload.concluding_manager_id or user.id,
     )
+    lead = None
+    if payload.questionnaire_id is not None:
+        lead = lead_for_conversion(db, user, payload.questionnaire_id)
+        if not phones_equivalent(lead.phone, payload.phone):
+            raise HTTPException(status_code=422, detail="Телефон не совпадает с указанным в лиде")
     case = CivilCase(
         organization_id=user.organization_id,
+        questionnaire_id=payload.questionnaire_id,
         created_by_id=user.id,
         assigned_executor_id=executor.id if executor else None,
         concluding_manager_id=concluding_manager.id,
@@ -345,7 +355,11 @@ def create_civil_case(db: Session, user: User, payload: CivilCaseCreate) -> Civi
         subject=payload.subject,
         stage=CivilCaseStage.INTAKE,
     )
-    _attach_call_center(db, case)
+    if lead is not None:
+        finish_lead_conversion(db, user, lead, result="civil_case")
+        case.brought_by_id = lead.brought_by_id
+    else:
+        _attach_call_center(db, case)
     db.add(case)
     db.flush()
     log_audit(
@@ -463,7 +477,22 @@ def add_payment(
     ensure_legal_org(user)
     if not can_manage_intake(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Оплаты вносит менеджер")
+    scope = (CivilCase.id == case_id, CivilCase.organization_id == user.organization_id)
+    # Serialize balance checks, including requests carrying different operation IDs.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(CivilCase).where(*scope).values(updated_at=CivilCase.updated_at))
+    else:
+        db.scalar(select(CivilCase.id).where(*scope).with_for_update())
     case = get_organization_civil_case(db, case_id=case_id, user=user)
+    if payload.operation_id is not None:
+        previous = next((p for p in case.payments if p.operation_id == payload.operation_id), None)
+        if previous is not None:
+            if previous.created_by_id != user.id or any(
+                getattr(previous, field) != getattr(payload, field)
+                for field in ("amount", "payment_date", "payment_method", "comment")
+            ):
+                raise HTTPException(409, "С этим номером операции уже зарегистрирована другая оплата")
+            return case
     remaining = (case.price or Decimal("0.00")) - case_paid_total(case)
     if payload.amount > remaining:
         raise HTTPException(
@@ -474,6 +503,8 @@ def add_payment(
     payment = CivilCasePayment(
         civil_case_id=case.id,
         organization_id=user.organization_id,
+        operation_id=payload.operation_id,
+        payment_method=payload.payment_method,
         amount=payload.amount,
         payment_date=payload.payment_date,
         comment=payload.comment,
@@ -490,6 +521,9 @@ def add_payment(
         field_name="payment",
         new_value=f"{payload.amount:.2f} ₽ от {payload.payment_date.isoformat()}",
     )
+    log_audit(db, user=user, entity_type="civil_case_payment", entity_id=payment.id,
+              action=AuditAction.CREATE, new_value=payment.amount)
+    notify_cash_correction(db, user, payment.payment_date)
     db.commit()
     return get_organization_civil_case(db, case_id=case.id, user=user)
 
@@ -511,6 +545,9 @@ def delete_payment(db: Session, user: User, case_id: UUID, payment_id: UUID) -> 
         field_name="payment",
         old_value=f"{payment.amount:.2f} ₽ от {payment.payment_date.isoformat()}",
     )
+    log_audit(db, user=user, entity_type="civil_case_payment", entity_id=payment.id,
+              action=AuditAction.DELETE, old_value=payment.amount)
+    notify_cash_correction(db, user, payment.payment_date)
     db.delete(payment)
     db.commit()
     return get_organization_civil_case(db, case_id=case.id, user=user)
@@ -610,6 +647,8 @@ def delete_civil_case(db: Session, user: User, case_id: UUID) -> None:
     if not can_manage_intake(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     case = get_organization_civil_case(db, case_id=case_id, user=user)
+    if case.questionnaire_id is not None or case.payments:
+        raise HTTPException(status_code=409, detail="Нельзя удалить дело с привязанным лидом или оплатами")
     log_audit(
         db,
         user=user,
@@ -659,6 +698,7 @@ def _payment_response(item: CivilCasePayment) -> CivilCasePaymentResponse:
         id=item.id,
         amount=item.amount,
         payment_date=item.payment_date,
+        payment_method=item.payment_method,
         comment=item.comment,
         created_by_id=item.created_by_id,
         created_by_name=item.created_by.full_name if item.created_by else None,
@@ -671,6 +711,7 @@ def to_civil_case_brief(case: CivilCase) -> CivilCaseBrief:
     paid_total = case_paid_total(case)
     return CivilCaseBrief(
         id=case.id,
+        questionnaire_id=case.questionnaire_id,
         full_name=case.full_name,
         phone=case.phone,
         price=case.price,

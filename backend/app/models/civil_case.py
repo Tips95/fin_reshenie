@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Integer, LargeBinary, Numeric, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
@@ -12,6 +12,9 @@ from app.models.enums import CivilCaseDocumentKind, CivilCaseStage
 class CivilCase(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "civil_cases"
 
+    questionnaire_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("client_questionnaires.id", ondelete="RESTRICT"), unique=True, index=True
+    )
     organization_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("organizations.id", ondelete="RESTRICT"),
         nullable=False,
@@ -97,6 +100,10 @@ class CivilCasePayment(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     """Фактическая оплата по делу: в кассу гражданка попадает по дате оплаты."""
 
     __tablename__ = "civil_case_payments"
+    __table_args__ = (Index("uq_civil_case_payment_operation", "civil_case_id", "operation_id", unique=True),)
+
+    operation_id: Mapped[uuid.UUID | None]
+    payment_method: Mapped[str] = mapped_column(String(16), default="unknown", server_default="unknown")
 
     civil_case_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("civil_cases.id", ondelete="CASCADE"),

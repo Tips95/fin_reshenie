@@ -25,7 +25,7 @@ from app.schemas.payment_schedule import (
     PaymentScheduleUpdate,
     PaymentScheduleWaiveOverdue,
 )
-from app.services.overdues import record_collection
+from app.services.overdues import record_collection, schedule_to_response
 from app.services.access import (
     ensure_client_read_access,
     ensure_client_write_access,
@@ -33,7 +33,7 @@ from app.services.access import (
     get_installment_plan_for_client,
 )
 from app.services.audit import log_audit
-from app.services.payment_status import refresh_overdue_statuses
+from app.services.payment_status import display_schedule_status, refresh_overdue_statuses
 from app.services.schedule_management import (
     add_schedule_month,
     delete_schedule_item,
@@ -303,18 +303,19 @@ def list_payment_schedule(
     plan_id: UUID,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-) -> list[PaymentSchedule]:
+) -> list[PaymentScheduleResponse]:
     ensure_client_read_access(db, current_user, client_id)
     get_installment_plan_for_client(db, plan_id=plan_id, client_id=client_id)
-    refresh_overdue_statuses(db, plan_id)
-    db.commit()
 
     stmt = (
         select(PaymentSchedule)
         .where(PaymentSchedule.installment_plan_id == plan_id)
         .order_by(PaymentSchedule.month_number)
     )
-    return list(db.scalars(stmt))
+    return [
+        schedule_to_response(row, events=[]).model_copy(update={"status": display_schedule_status(row)})
+        for row in db.scalars(stmt)
+    ]
 
 
 @router.get("/{schedule_id}", response_model=PaymentScheduleResponse)

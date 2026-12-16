@@ -1,16 +1,34 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui";
 import { ApiRequestError, pushApi } from "@/lib/api-client";
+import { useAuth } from "@/modules/auth/AuthProvider";
 
 const LATER_KEY = "rassrochka:push-later";
 
 type ReadyPush = {
   registration: ServiceWorkerRegistration;
   publicKey: string;
+  current: PushSubscription | null;
 };
+
+type Diagnostics = Awaited<ReturnType<typeof pushApi.status>>;
+type Mode = "hidden" | "ios-hint" | "ask" | "on" | "denied" | "repair" | "retry" | "unsupported";
+
+const labels: Record<string, string> = {
+  queued: "в очереди",
+  sending: "отправляется",
+  retry: "ожидает повтора",
+  failed: "ошибка отправки",
+  cancelled: "отменено",
+  accepted: "принято сервисом",
+};
+
+function dateLabel(value: string) {
+  return new Date(value).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
+}
 
 function urlBase64ToUint8Array(value: string): Uint8Array {
   const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
@@ -22,7 +40,8 @@ function urlBase64ToUint8Array(value: string): Uint8Array {
 }
 
 function isIos(): boolean {
-  return /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 
 function isStandalone(): boolean {
@@ -30,17 +49,12 @@ function isStandalone(): boolean {
   return window.matchMedia("(display-mode: standalone)").matches || nav.standalone === true;
 }
 
-function hiddenForThisVisit(): boolean {
-  return window.sessionStorage.getItem(LATER_KEY) === "1";
-}
-
 function errorText(err: unknown): string {
   if (err instanceof ApiRequestError) return err.message;
-  if (err instanceof Error) return err.message;
-  return "Не удалось включить";
+  return "Не удалось обновить уведомления. Попробуйте ещё раз.";
 }
 
-async function saveSubscription(subscription: PushSubscription): Promise<void> {
+async function saveSubscription(subscription: PushSubscription, publicKey: string): Promise<void> {
   const json = subscription.toJSON();
   if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
     throw new Error("Браузер не выдал ключ уведомлений");
@@ -49,101 +63,123 @@ async function saveSubscription(subscription: PushSubscription): Promise<void> {
     endpoint: json.endpoint,
     p256dh: json.keys.p256dh,
     auth: json.keys.auth,
+    vapid_key: publicKey,
+    device: isIos() ? (/iphone/i.test(navigator.userAgent) ? "iPhone" : "iPad")
+      : /android/i.test(navigator.userAgent) ? "Android" : "Браузер",
   });
 }
 
 export function LeadPushBanner() {
+  const { user } = useAuth();
+  return user ? <PushPanel key={user.id} userId={user.id} /> : null;
+}
+
+function PushPanel({ userId }: { userId: string }) {
+  const laterKey = `${LATER_KEY}:${userId}`;
   const readyRef = useRef<ReadyPush | null>(null);
-  const [mode, setMode] = useState<"hidden" | "ios-hint" | "ask" | "on" | "denied">("hidden");
-  const [prepared, setPrepared] = useState(false);
+  const [mode, setMode] = useState<Mode>("hidden");
+  const [status, setStatus] = useState<Diagnostics | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const ios = isIos();
-    const standalone = isStandalone();
-    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-      if (ios) setMode("ios-hint");
-      return;
+  const refresh = useCallback(async () => {
+    try {
+      const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+      if ((isIos() && !isStandalone()) || !supported) {
+        setMode(isIos() ? "ios-hint" : "unsupported");
+        setStatus(await pushApi.status({}));
+        return;
+      }
+      await navigator.serviceWorker.register("/sw.js");
+      const registration = await navigator.serviceWorker.ready;
+      const current = await registration.pushManager.getSubscription();
+      const keys = current?.toJSON().keys;
+      const [config, info] = await Promise.all([
+        pushApi.config(),
+        pushApi.status({ endpoint: current?.endpoint, p256dh: keys?.p256dh, auth: keys?.auth }),
+      ]);
+      const publicKey = config.public_key;
+      readyRef.current = { registration, publicKey, current };
+      setStatus(info);
+      const device = info.devices.find((row) => row.current);
+      const key = current?.options?.applicationServerKey;
+      const expected = urlBase64ToUint8Array(publicKey);
+      const changed = key && (key.byteLength !== expected.length ||
+        new Uint8Array(key).some((byte, index) => byte !== expected[index]));
+      const expired = current?.expirationTime != null && current.expirationTime <= Date.now();
+      if (Notification.permission === "denied") setMode("denied");
+      else if (!current) setMode("ask");
+      else if (device?.can_refresh && key && !changed && !expired && Notification.permission === "granted") {
+        // Only refresh browser-rotated keys for this user's existing, active endpoint.
+        await saveSubscription(current, publicKey);
+        const updated = await pushApi.status({ endpoint: current.endpoint, p256dh: keys?.p256dh, auth: keys?.auth });
+        setStatus(updated);
+        setMode(updated.devices.some(row => row.current && !row.reconnect) ? "on" : "repair");
+      }
+      else if (!device || device.reconnect || changed || expired || Notification.permission !== "granted") {
+        setMode("repair");
+      } else setMode("on");
+    } catch (err) {
+      setMode("retry");
+      setError(errorText(err));
     }
-    if (ios && !standalone) {
-      setMode("ios-hint");
-      return;
-    }
-    if (hiddenForThisVisit()) return;
-
-    void navigator.serviceWorker
-      .register("/sw.js")
-      .then(async (registration) => {
-        await navigator.serviceWorker.ready;
-        const config = await pushApi.config();
-        readyRef.current = { registration, publicKey: config.public_key };
-        setPrepared(true);
-        const existing = await registration.pushManager.getSubscription();
-        if (!existing) {
-          setMode("ask");
-          return;
-        }
-        await saveSubscription(existing);
-        setMode("on");
-      })
-      .catch((err: unknown) => {
-        setError(errorText(err));
-        setMode("ask");
-      });
   }, []);
 
-  function enable() {
-    const ready = readyRef.current;
-    if (!ready) {
-      setError("Подождите секунду и нажмите ещё раз");
-      return;
+  useEffect(() => {
+    function checkClick() {
+      const id = /^#push=([0-9a-f-]{36})$/i.exec(window.location.hash)?.[1];
+      if (id) {
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+        void pushApi.opened(id).then(refresh).catch(() => {});
+      } else if (!sessionStorage.getItem(laterKey)) {
+        void refresh();
+      }
     }
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    ready.registration.pushManager
-      .subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(ready.publicKey) as unknown as BufferSource,
-      })
-      .then(async (subscription) => {
-        await saveSubscription(subscription);
-        setMode("on");
-      })
-      .catch((err: unknown) => {
-        const name = err instanceof DOMException ? err.name : "";
-        if (name === "NotAllowedError") {
-          setMode("denied");
-          return;
-        }
-        setError(errorText(err));
-      })
-      .finally(() => setBusy(false));
-  }
+    checkClick();
+    window.addEventListener("hashchange", checkClick);
+    return () => window.removeEventListener("hashchange", checkClick);
+  }, [laterKey, refresh]);
 
-  async function sendTest() {
+  async function act(action: "enable" | "test" | "disconnect" | "refresh") {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await pushApi.test();
-      if (result.sent > 0) {
-        setNotice("Проверка отправлена. Текст должен появиться на экране.");
-        return;
+      const ready = readyRef.current;
+      if (!ready || action === "refresh") return;
+      if (action === "enable") {
+        // iOS требует непосредственного нажатия пользователя, без предварительного запроса к API.
+        const subscription = await ready.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(ready.publicKey) as BufferSource,
+        });
+        await saveSubscription(subscription, ready.publicKey);
+      } else {
+        const current = await ready.registration.pushManager.getSubscription();
+        if (!current || current.endpoint !== ready.current?.endpoint) {
+          setNotice("Подписка изменилась. Проверьте её состояние.");
+          return;
+        }
+        if (action === "disconnect") {
+          await Promise.all([current.unsubscribe(), pushApi.unsubscribe(current.endpoint)]);
+          if (mode === "repair") setNotice("Теперь нажмите «Разрешить» для новой подписки.");
+        } else {
+          const result = await pushApi.test(current.endpoint);
+          if (result.sent) setNotice("Сервис принял проверку. Показ на экране не подтверждён.");
+          else setError(result.errors[0] || "Сервис не принял проверку.");
+        }
       }
-      setError(result.errors[0] || "Не доставлено");
-      setMode("ask");
     } catch (err) {
       setError(errorText(err));
     } finally {
+      await refresh();
       setBusy(false);
     }
   }
 
   function hide() {
-    window.sessionStorage.setItem(LATER_KEY, "1");
+    window.sessionStorage.setItem(laterKey, "1");
     setMode("hidden");
   }
 
@@ -151,41 +187,58 @@ export function LeadPushBanner() {
 
   return (
     <div className="mb-3 rounded-xl border border-border bg-surface px-3 py-2.5 shadow-soft">
-      {mode === "ios-hint" ? (
-        <p className="text-xs leading-relaxed text-foreground">
-          На айфоне уведомление приходит только из иконки на экране, не из Safari. Удалите старую
-          иконку, откройте сайт в Safari и добавьте заново: «Поделиться» → «На экран Домой». Затем
-          откройте сайт с иконки и нажмите «Разрешить». Нужен iOS 16.4 или новее.
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <p className="min-w-0 flex-1 leading-relaxed text-foreground">
+          {mode === "ios-hint" && "iOS 16.4+: Safari → Поделиться → На экран Домой. Откройте сайт с иконки."}
+          {mode === "unsupported" && "Этот браузер не поддерживает уведомления."}
+          {mode === "denied" && "Разрешите уведомления в настройках устройства или браузера."}
+          {mode === "on" && "Уведомления о лидах подключены на этом устройстве."}
+          {mode === "ask" && "Включить уведомления о новых лидах на этом устройстве?"}
+          {mode === "repair" && "Подписка неактуальна. Заменить её на этом устройстве?"}
+          {mode === "retry" && "Не удалось проверить подписку."}
         </p>
-      ) : mode === "denied" ? (
-        <p className="text-xs leading-relaxed text-foreground">
-          Уведомления запрещены. На айфоне: Настройки → Уведомления → Решение Финансы → разрешить.
-          Если приложения в списке нет, удалите иконку и добавьте сайт на экран заново.
-        </p>
-      ) : mode === "on" ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="min-w-0 flex-1 text-xs leading-relaxed text-foreground">
-            Уведомления включены. Новый лид придёт текстом на экран, даже если страница закрыта.
-          </p>
-          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void sendTest()}>
-            {busy ? "Отправляем..." : "Проверить"}
+        {mode !== "ios-hint" && mode !== "unsupported" && (
+          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void act(
+            mode === "on" ? "test" : mode === "ask" ? "enable" : mode === "repair" ? "disconnect" : "refresh"
+          )}>
+            {busy ? "Подождите…" : mode === "on" ? "Проверить" : mode === "ask" ? "Разрешить"
+              : mode === "repair" ? "Переподключить" : "Обновить"}
           </Button>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="min-w-0 flex-1 text-xs leading-relaxed text-foreground">
-            Нажмите «Разрешить», и новый лид придёт текстом на экран, даже если страница закрыта.
-          </p>
-          <Button type="button" size="sm" disabled={busy || !prepared} onClick={enable}>
-            {busy ? "Включаем..." : prepared ? "Разрешить" : "Готовим..."}
-          </Button>
-        </div>
+        )}
+        <button type="button" className="text-muted hover:text-foreground" disabled={busy} onClick={hide}>
+          Скрыть
+        </button>
+      </div>
+      {notice && <p role="status" className="mt-1 text-xs text-muted">{notice}</p>}
+      {error && <p role="alert" className="mt-1 text-xs text-status-danger-text">{error}</p>}
+      {status && (
+        <details className="mt-1 space-y-1 text-[11px] text-muted">
+          <summary className="cursor-pointer">Мои устройства ({status.devices.length}) · История ошибок</summary>
+          {status.devices.map((row) => (
+            <p key={row.id}>
+              {row.name} · {row.id.slice(0, 6)} {row.current && "(это устройство)"} ·{" "}
+              {row.reconnect || (row.current && mode === "repair") ? "нужна новая подписка"
+                : row.opened_at ? `открыто ${dateLabel(row.opened_at)}`
+                : row.accepted_at ? `принято сервисом ${dateLabel(row.accepted_at)}, открытие не подтверждено`
+                : row.state ? labels[row.state] : `подключено ${dateLabel(row.created_at)}`}
+            </p>
+          ))}
+          {!status.errors.length && <p>Ошибок за 30 дней нет.</p>}
+          {status.errors.map((entry, index) => (
+            <p key={index} className="text-status-danger-text">
+              {dateLabel(entry.at)} · {entry.device_id.slice(0, 6)} · {entry.message}
+            </p>
+          ))}
+          <button type="button" disabled={busy} className="mr-3 underline" onClick={() => void act("refresh")}>
+            Обновить
+          </button>
+          {mode === "on" && (
+            <button type="button" disabled={busy} className="underline" onClick={() => void act("disconnect")}>
+              Отключить на этом устройстве
+            </button>
+          )}
+        </details>
       )}
-      {notice ? <p className="mt-1 text-[11px] text-muted">{notice}</p> : null}
-      {error ? <p className="mt-1 text-[11px] text-status-danger-text">{error}</p> : null}
-      <button type="button" className="mt-1 text-[11px] text-muted hover:text-foreground" onClick={hide}>
-        Скрыть
-      </button>
     </div>
   );
 }

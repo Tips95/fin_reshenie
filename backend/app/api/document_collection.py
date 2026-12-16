@@ -17,6 +17,8 @@ from app.schemas.document_collection import (
 from app.models.enums import AuditAction
 from app.services.access import ensure_client_write_access
 from app.services.audit import log_audit
+from app.services.installment_schedule import lock_finances, single_plan
+from app.services.cash_day import notify_cash_correction
 from app.services.document_collection import (
     convert_client_to_bankruptcy,
     get_document_collection,
@@ -41,6 +43,7 @@ def patch_document_collection(
     db: Session = Depends(get_db),
 ) -> DocumentCollectionResponse:
     client = ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     existing = get_document_collection(db, client.id)
     old_values = {
         "collection_fee": existing.collection_fee if existing is not None else None,
@@ -71,6 +74,8 @@ def patch_document_collection(
                 old_value=old_value,
                 new_value=new_value,
             )
+    if old_values["paid_date"] != item.paid_date or old_values["collection_fee"] != item.collection_fee:
+        notify_cash_correction(db, current_user, old_values["paid_date"], item.paid_date)
     db.commit()
     db.refresh(item)
     return to_document_collection_response(item)
@@ -87,7 +92,10 @@ def record_document_collection(
     db: Session = Depends(get_db),
 ) -> DocumentCollectionResponse:
     client = ensure_client_write_access(db, current_user, client_id)
-    item = record_document_collection_payment(db, client, payment_date=payload.payment_date)
+    lock_finances(db, client_id)
+    item = record_document_collection_payment(
+        db, client, payment_date=payload.payment_date, payment_method=payload.payment_method,
+    )
     log_audit(
         db,
         user=current_user,
@@ -98,6 +106,7 @@ def record_document_collection(
         old_value="pending",
         new_value="paid",
     )
+    notify_cash_correction(db, current_user, item.paid_date)
     db.commit()
     db.refresh(item)
     return to_document_collection_response(item)
@@ -113,6 +122,9 @@ def unrecord_document_collection(
     db: Session = Depends(get_db),
 ) -> DocumentCollectionResponse:
     client = ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
+    existing = get_document_collection(db, client_id)
+    old_day = existing.paid_date if existing else None
     item = unrecord_document_collection_payment(db, client)
     log_audit(
         db,
@@ -124,6 +136,7 @@ def unrecord_document_collection(
         old_value="paid",
         new_value="pending",
     )
+    notify_cash_correction(db, current_user, old_day)
     db.commit()
     db.refresh(item)
     return to_document_collection_response(item)
@@ -143,6 +156,7 @@ def convert_to_bankruptcy(
     )
 
     client = ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     try:
         debt_amount = payload.debt_amount if payload.auto_installment else Decimal("0.00")
         convert_client_to_bankruptcy(
@@ -197,6 +211,8 @@ def revert_to_collection(
     from app.api.clients import _build_client_detail
 
     client = ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
+    single_plan(db, client_id)
     try:
         revert_client_to_document_collection(db, client)
         log_audit(

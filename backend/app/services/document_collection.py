@@ -131,6 +131,7 @@ def unrecord_document_collection_payment(db: Session, client: Client) -> Documen
 
     item.status = DocumentCollectionStatus.PENDING
     item.paid_date = None
+    item.payment_method = "unknown"
     return item
 
 
@@ -139,6 +140,7 @@ def record_document_collection_payment(
     client: Client,
     *,
     payment_date: date,
+    payment_method: str = "unknown",
 ) -> DocumentCollection:
     if client.engagement_stage != EngagementStage.DOCUMENT_COLLECTION:
         raise HTTPException(
@@ -155,6 +157,7 @@ def record_document_collection_payment(
 
     item.status = DocumentCollectionStatus.PAID
     item.paid_date = payment_date
+    item.payment_method = payment_method
     return item
 
 
@@ -259,7 +262,7 @@ def revert_client_to_document_collection(db: Session, client: Client) -> Client:
     if live_payment is not None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Нельзя вернуть на сбор: по клиенту уже есть платежи рассрочки. Сначала оформите возвраты или отмените платежи.",
+            detail="Нельзя вернуть на сбор: по договору есть платежи или возвраты. Возврат денег не отменяет историю операций.",
         )
 
     mandatory_funded = db.scalar(

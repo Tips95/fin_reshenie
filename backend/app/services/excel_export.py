@@ -98,7 +98,7 @@ def clients_overdue_amounts(
     rows = db.execute(
         select(InstallmentPlan.client_id, PaymentSchedule)
         .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
-        .where(InstallmentPlan.client_id.in_(client_ids))
+        .where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current())
     )
     for client_id, schedule in rows:
         schedules_by_client.setdefault(client_id, []).append(schedule)

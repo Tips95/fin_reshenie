@@ -41,6 +41,7 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: ${DATABASE_URL}
+      VERSION: ${RELEASE_VERSION:-0.2.0}
       SECRET_KEY: ${SECRET_KEY}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost"]}
       DATABASE_SSL_MODE: ${DATABASE_SSL_MODE:-require}

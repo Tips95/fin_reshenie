@@ -1,7 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.models.enums import UserRole
 from app.schemas.agent import normalize_telegram
@@ -34,6 +35,22 @@ class UserCreate(BaseModel):
         return normalize_telegram(value)
 
 
+class LeadSchedule(BaseModel):
+    """Одна смена в пределах дня, время московское, отпуск по указанную дату включительно."""
+
+    days: list[Annotated[int, Field(ge=0, le=6)]] = Field(min_length=1, max_length=7)
+    start: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    away_until: date | None = None
+
+    @model_validator(mode="after")
+    def validate_shift(self) -> "LeadSchedule":
+        if self.start >= self.end:
+            raise ValueError("Окончание смены должно быть позже начала")
+        self.days = sorted(set(self.days))
+        return self
+
+
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     phone: str | None = Field(default=None, max_length=32)
@@ -44,6 +61,7 @@ class UserUpdate(BaseModel):
     is_active: bool | None = None
     is_agent_curator: bool | None = None
     in_lead_rotation: bool | None = None
+    lead_schedule: LeadSchedule | None = None
 
     @field_validator("telegram")
     @classmethod
@@ -77,4 +95,5 @@ class UserResponse(BaseModel):
     is_active: bool
     is_agent_curator: bool = False
     in_lead_rotation: bool = True
+    lead_schedule: LeadSchedule | None = None
     created_at: datetime

@@ -61,6 +61,9 @@ def put_cash_day(
         day=payload.day,
         counted_amount=payload.counted_amount,
         note=payload.note,
+        action=payload.action,
+        reason=payload.reason,
+        token=payload.token,
     )
 
 

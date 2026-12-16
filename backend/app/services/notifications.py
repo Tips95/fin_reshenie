@@ -79,6 +79,7 @@ def notify(
             title=title,
             body=body,
             link=link or "/leads",
+            questionnaire_id=questionnaire_id,
         )
 
 

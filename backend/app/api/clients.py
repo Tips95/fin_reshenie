@@ -48,8 +48,9 @@ from app.services.client_list import (
 )
 from app.schemas.installment_plan import InstallmentPlanResponse
 from app.schemas.payment import PaymentAlignResult, PaymentResponse
-from app.services.installment_schedule import create_payment_schedule_models
-from app.services.client_deletion import hard_delete_client
+from app.services.installment_schedule import create_tier_plan, lock_finances, single_plan
+from app.services.client_deletion import set_client_archived
+from app.services.client_finances import financial_review
 from app.services.client_duplicates import (
     INCOMPLETE_PHONE_MESSAGE,
     duplicate_client_payload,
@@ -65,8 +66,9 @@ from app.services.document_collection import (
     to_document_collection_response,
 )
 from app.services.default_pricing_tiers import MIN_DEBT_AMOUNT
-from app.services.payment_status import refresh_overdue_statuses
+from app.services.payment_status import display_schedule_status
 from app.services.payment_dates import realign_client_legacy_finances
+from app.services.schedule_rebuild import rebuild_schedule_dates_from_contract
 from app.services.client_finances import contract_totals_by_client, get_client_contract_total
 from app.services.client_month_stats import compute_due_month_stats
 from app.services.overdues import clients_overdue_summaries, schedule_to_response
@@ -78,7 +80,8 @@ def _build_client_detail(db: Session, client: Client) -> ClientDetailResponse:
     plan = db.scalar(
         select(InstallmentPlan)
         .where(InstallmentPlan.client_id == client.id)
-        .order_by(InstallmentPlan.created_at.desc())
+        .order_by(InstallmentPlan.created_at.desc(), InstallmentPlan.id.desc())
+        .limit(1)
     )
 
     installment_plan = None
@@ -86,8 +89,6 @@ def _build_client_detail(db: Session, client: Client) -> ClientDetailResponse:
     matched_tier = None
 
     if plan is not None:
-        refresh_overdue_statuses(db, plan.id)
-
         installment_plan = InstallmentPlanResponse.model_validate(plan)
         payment_schedule = list(
             db.scalars(
@@ -116,6 +117,7 @@ def _build_client_detail(db: Session, client: Client) -> ClientDetailResponse:
     payments = list(
         db.scalars(
             select(Payment)
+            .options(selectinload(Payment.allocations))
             .where(Payment.client_id == client.id, Payment.is_deleted.is_(False))
             .order_by(Payment.payment_date.desc())
         )
@@ -146,7 +148,10 @@ def _build_client_detail(db: Session, client: Client) -> ClientDetailResponse:
     return ClientDetailResponse(
         **base.model_dump(),
         installment_plan=installment_plan,
-        payment_schedule=[schedule_to_response(item) for item in payment_schedule],
+        payment_schedule=[
+            schedule_to_response(item).model_copy(update={"status": display_schedule_status(item)})
+            for item in payment_schedule
+        ],
         matched_tier=matched_tier,
         payments=[PaymentResponse.model_validate(p) for p in payments],
         mandatory_payments=[
@@ -229,54 +234,7 @@ def _create_installment_for_client(
             ),
         )
 
-    existing = db.scalar(
-        select(InstallmentPlan)
-        .where(InstallmentPlan.client_id == client.id)
-        .order_by(InstallmentPlan.created_at.desc())
-    )
-    if existing is not None:
-        paid_exists = db.scalar(
-            select(Payment.id)
-            .where(Payment.client_id == client.id, Payment.is_deleted.is_(False))
-            .limit(1)
-        )
-        if paid_exists is not None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Нельзя построить график по тарифу: по клиенту уже есть внесённые платежи",
-            )
-        existing_rows = list(
-            db.scalars(
-                select(PaymentSchedule).where(PaymentSchedule.installment_plan_id == existing.id)
-            )
-        )
-        for row in existing_rows:
-            db.delete(row)
-        db.flush()
-        existing.pricing_tier_id = tier.id
-        existing.total_amount = tier.total_cost
-        existing.start_date = client.contract_date
-        existing.total_months = tier.total_months
-        plan = existing
-    else:
-        plan = InstallmentPlan(
-            client_id=client.id,
-            pricing_tier_id=tier.id,
-            total_amount=tier.total_cost,
-            start_date=client.contract_date,
-            total_months=tier.total_months,
-        )
-        db.add(plan)
-        db.flush()
-
-    schedules = create_payment_schedule_models(
-        pricing_tier=tier,
-        start_date=client.contract_date,
-        installment_plan_id=plan.id,
-    )
-    db.add_all(schedules)
-    db.flush()
-    return plan
+    return create_tier_plan(db, client=client, tier=tier)
 
 
 def _create_manual_installment_for_client(
@@ -499,6 +457,40 @@ def create_client(
     return _to_client_response(client, db)
 
 
+@router.get("/financial-review")
+def list_financial_issues(
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    return financial_review(db, current_user.organization_id)
+
+
+@router.get("/archive")
+def list_archived_clients(
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    rows = db.execute(
+        select(Client.id, Client.full_name, Client.phone, Client.archived_at, Client.engagement_stage)
+        .where(
+            Client.organization_id == current_user.organization_id,
+            Client.is_deleted.is_(False),
+            Client.archived_at.is_not(None),
+        )
+        .order_by(Client.archived_at.desc())
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+@router.post("/{client_id}/restore", status_code=status.HTTP_204_NO_CONTENT)
+def restore_client(
+    client_id: UUID,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> None:
+    set_client_archived(db, current_user, client_id, archived=False)
+
+
 @router.get("/{client_id}/detail", response_model=ClientDetailResponse)
 def get_client_detail(
     client_id: UUID,
@@ -506,10 +498,7 @@ def get_client_detail(
     db: Session = Depends(get_db),
 ) -> ClientDetailResponse:
     client = ensure_client_read_access(db, current_user, client_id)
-    detail = _build_client_detail(db, client)
-    if db.new or db.dirty or db.deleted:
-        db.commit()
-    return detail
+    return _build_client_detail(db, client)
 
 
 @router.post(
@@ -522,6 +511,7 @@ def align_client_payment_dates_route(
     db: Session = Depends(get_db),
 ) -> PaymentAlignResult:
     client = ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     schedule_dates_updated, schedule_payments_updated, mandatory_updated = (
         realign_client_legacy_finances(db, client)
     )
@@ -564,6 +554,10 @@ def update_client(
 ) -> ClientResponse:
     client = ensure_client_write_access(db, current_user, client_id)
     updates = payload.model_dump(exclude_unset=True)
+    if "contract_date" in updates or "status" in updates:
+        lock_finances(db, client_id)
+    if "contract_date" in updates:
+        single_plan(db, client_id)
 
     owner_only_fields = {"full_name", "debt_amount", "procedure_stage"}
     if current_user.role != UserRole.OWNER:
@@ -636,7 +630,7 @@ def update_client(
             setattr(client, field, value)
 
     if "contract_date" in updates:
-        realign_client_legacy_finances(db, client)
+        rebuild_schedule_dates_from_contract(db, client)
 
     if updates.get("status") == ClientStatus.CANCELLED:
         from app.services.schedule_management import clear_overdue_for_cancelled_client
@@ -759,20 +753,4 @@ def delete_client(
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
 ) -> None:
-    client = get_organization_client(
-        db,
-        client_id=client_id,
-        organization_id=current_user.organization_id,
-        include_deleted=True,
-    )
-    log_audit(
-        db,
-        user=current_user,
-        entity_type="client",
-        entity_id=client.id,
-        action=AuditAction.DELETE,
-        field_name="hard_delete",
-        old_value=client.full_name,
-    )
-    hard_delete_client(db, client)
-    db.commit()
+    set_client_archived(db, current_user, client_id, archived=True)

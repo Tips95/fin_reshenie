@@ -17,6 +17,8 @@ from app.schemas.mandatory_payment import (
 )
 from app.services.access import ensure_client_read_access, ensure_client_write_access
 from app.services.audit import log_audit
+from app.services.cash_day import notify_cash_correction
+from app.services.installment_schedule import lock_finances
 from app.services.mandatory_payments import (
     apply_mandatory_payment,
     build_mandatory_payment_response,
@@ -76,6 +78,7 @@ def update_mandatory_payment(
     db: Session = Depends(get_db),
 ) -> MandatoryPaymentResponse:
     ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
     updates = payload.model_dump(exclude_unset=True)
 
@@ -106,6 +109,8 @@ def update_mandatory_payment(
     else:
         refresh_mandatory_payment_status(item)
 
+    if db.is_modified(item) and updates.keys() & {"is_applicable", "comment"}:
+        notify_cash_correction(db, current_user, item.paid_date, *(r.payment_date for r in item.payment_records))
     db.commit()
     db.refresh(item, attribute_names=["payment_records"])
     return _to_mandatory_response(item)
@@ -123,6 +128,7 @@ def record_mandatory_payment(
     db: Session = Depends(get_db),
 ) -> MandatoryPaymentResponse:
     ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
 
     if not item.is_applicable:
@@ -143,7 +149,11 @@ def record_mandatory_payment(
             detail="Сумма превышает остаток по обязательному платежу",
         )
 
-    apply_mandatory_payment(db, item, payload.amount, payload.payment_date)
+    record = apply_mandatory_payment(db, item, payload.amount, payload.payment_date)
+    db.flush()
+    log_audit(db, user=current_user, entity_type="mandatory_payment_record", entity_id=record.id,
+              action=AuditAction.CREATE, new_value=record.amount)
+    notify_cash_correction(db, current_user, record.payment_date)
     if payload.comment:
         item.comment = payload.comment
 
@@ -174,7 +184,9 @@ def update_mandatory_payment_record(
     db: Session = Depends(get_db),
 ) -> MandatoryPaymentResponse:
     ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
+    previous_day = next((r.payment_date for r in item.payment_records if r.id == record_id), None)
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Нет данных для обновления")
@@ -195,6 +207,8 @@ def update_mandatory_payment_record(
             ) from exc
         raise
 
+    if db.is_modified(record):
+        notify_cash_correction(db, current_user, previous_day, record.payment_date)
     for field_name, new_value in updates.items():
         log_audit(
             db,
@@ -222,7 +236,9 @@ def remove_mandatory_payment_record(
     db: Session = Depends(get_db),
 ) -> MandatoryPaymentResponse:
     ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
+    previous_day = next((r.payment_date for r in item.payment_records if r.id == record_id), None)
     try:
         delete_mandatory_payment_record(db, item, record_id)
     except ValueError as exc:
@@ -237,6 +253,7 @@ def remove_mandatory_payment_record(
         entity_id=record_id,
         action=AuditAction.DELETE,
     )
+    notify_cash_correction(db, current_user, previous_day)
     db.commit()
     db.refresh(item, attribute_names=["payment_records"])
     return _to_mandatory_response(item)

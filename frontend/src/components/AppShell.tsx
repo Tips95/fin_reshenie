@@ -22,6 +22,7 @@ import {
 } from "@/lib/organization-features";
 import { AgentOnboarding, startAgentTour } from "@/modules/agents/AgentOnboarding";
 import { NotificationBell } from "@/modules/notifications/NotificationBell";
+import { GlobalSearch } from "@/modules/workspace/GlobalSearch";
 import { LeadArrivalAlert } from "@/modules/questionnaires/LeadArrivalAlert";
 import { LeadPushBanner } from "@/modules/questionnaires/LeadPushBanner";
 import { useOpenTasksCount } from "@/modules/tasks/useOpenTasksCount";
@@ -40,17 +41,17 @@ const navItems = [
   },
   {
     href: "/leads",
-    label: "Лиды",
+    label: "Входящие",
     icon: "▹",
-    shortLabel: "Лиды",
+    shortLabel: "Входящие",
     roles: ["owner", "manager", "head_manager"],
     group: "work",
   },
   {
     href: "/questionnaires",
-    label: "Лиды и анкеты",
+    label: "Анкеты и визиты",
     icon: "▤",
-    shortLabel: "Лиды",
+    shortLabel: "Анкеты",
     hideFor: ["collector"],
     group: "work",
   },
@@ -167,12 +168,12 @@ function pageTitle(pathname: string): string {
   if (pathname.startsWith("/agent/learn")) return "Обучение";
   if (pathname.startsWith("/agent")) return "Мой кабинет";
   if (pathname.startsWith("/questionnaires/stats")) return "Статистика лидов";
-  if (pathname.startsWith("/questionnaires")) return "Лиды и анкеты";
+  if (pathname.startsWith("/questionnaires")) return "Анкеты и визиты";
   if (pathname.startsWith("/civil-cases")) return "Гражданские дела";
   if (pathname.startsWith("/clients/collection")) return "Сбор документов";
   if (pathname.startsWith("/clients/contracts")) return "Договоры";
   if (pathname.startsWith("/clients/")) return "Карточка клиента";
-  if (pathname.startsWith("/leads")) return "Лиды";
+  if (pathname.startsWith("/leads")) return "Входящие";
   if (pathname.startsWith("/clients")) return "Клиенты";
   if (pathname.startsWith("/analytics")) return "Аналитика";
   if (pathname.startsWith("/tasks")) return "Задачи";
@@ -343,9 +344,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               {user && (
                 <div className="flex shrink-0 items-center gap-2">
+                  {!isRemoteAgent(user) && <GlobalSearch />}
                   <NotificationBell />
                   <div className="text-right">
-                    <p className="max-w-[140px] truncate text-xs font-semibold tracking-tight text-chrome-text sm:max-w-none">
+                    <p className="max-w-[92px] truncate text-xs font-semibold tracking-tight text-chrome-text sm:max-w-[200px]">
                       {user.full_name}
                     </p>
                     <button

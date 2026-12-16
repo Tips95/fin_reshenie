@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.time import local_today
 from app.models.client import Client
 from app.models.enums import (
     ClientStatus,
@@ -18,6 +19,7 @@ from app.models.enums import (
 )
 from app.models.installment_plan import InstallmentPlan
 from app.models.manager_task import ManagerTask
+from app.models.organization import Organization
 from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
 from app.schemas.funnel import FunnelOverview, FunnelStageItem, ManagerTaskResponse
@@ -90,6 +92,7 @@ def _first_payment_already_recorded(db: Session, client_id: UUID) -> bool:
         .join(InstallmentPlan, InstallmentPlan.id == PaymentSchedule.installment_plan_id)
         .where(
             InstallmentPlan.client_id == client_id,
+            InstallmentPlan.is_current(),
             PaymentSchedule.month_number == 1,
         )
     )
@@ -120,7 +123,7 @@ def ensure_first_payment_task_for_manager_client(
     if client.engagement_stage == EngagementStage.BANKRUPTCY:
         if _first_payment_already_recorded(db, client.id):
             return
-        plan = db.scalar(select(InstallmentPlan).where(InstallmentPlan.client_id == client.id).limit(1))
+        plan = db.scalar(select(InstallmentPlan).where(InstallmentPlan.client_id == client.id, InstallmentPlan.is_current()))
         if plan is None:
             return
         title = f"Зафиксировать первый платёж: {client.full_name}"
@@ -203,6 +206,7 @@ def sync_first_payment_tasks(db: Session, user: User) -> None:
             .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
             .where(
                 InstallmentPlan.client_id.in_(client_ids),
+                InstallmentPlan.is_current(),
                 PaymentSchedule.month_number == 1,
             )
         )
@@ -212,7 +216,7 @@ def sync_first_payment_tasks(db: Session, user: User) -> None:
     today = date.today()
     for task in open_tasks:
         client = clients.get(task.client_id)
-        if client is None or client.is_deleted:
+        if client is None or client.is_deleted or client.archived_at is not None:
             task.status = TaskStatus.DISMISSED
             task.completed_at = today
             continue
@@ -236,7 +240,7 @@ def count_open_manager_tasks(db: Session, user: User) -> int:
     )
     if user.role == UserRole.MANAGER:
         stmt = stmt.where(ManagerTask.assigned_manager_id == user.id)
-    return int(db.scalar(stmt) or 0)
+    return int(db.scalar(apply_client_visibility_filter(stmt, user)) or 0)
 
 
 def try_ensure_first_payment_task_for_manager_client(
@@ -256,17 +260,53 @@ def sync_overdue_tasks(db: Session, user: User) -> None:
     if user.role == UserRole.CALL_CENTER:
         return
 
-    today = date.today()
-    stmt = select(Client).where(Client.is_deleted.is_(False))
-    stmt = apply_client_visibility_filter(stmt, user)
+    lock_collection_sync(db, user.organization_id)
+    reconcile_overdue_tasks(db, user.organization_id)
+    db.commit()
+
+
+def lock_collection_sync(db: Session, organization_id: UUID) -> None:
+    # Между процессами throttle не общий. Сериализуем создание задач и перенос обещания.
+    db.scalar(select(Organization.id).where(Organization.id == organization_id).with_for_update())
+
+
+def _was_auto_closed(task: ManagerTask) -> bool:
+    if task.status != TaskStatus.DISMISSED or task.completed_by is not None:
+        return False
+    if task.auto_closed is not None:
+        return task.auto_closed
+    return task.note == "Просрочка закрыта"
+
+
+def reconcile_overdue_tasks(
+    db: Session,
+    organization_id: UUID,
+    *,
+    client_id: UUID | None = None,
+    new_promise_id: UUID | None = None,
+) -> None:
+    """Одинаковая область для графиков и задач, вне зависимости от роли читателя."""
+    today = local_today()
+    stmt = select(Client).where(
+        Client.organization_id == organization_id,
+        Client.is_deleted.is_(False),
+        Client.archived_at.is_(None),
+        Client.status.not_in((ClientStatus.CANCELLED, ClientStatus.COMPLETED)),
+    )
+    task_stmt = select(ManagerTask).where(
+        ManagerTask.organization_id == organization_id,
+        ManagerTask.source == TaskSource.AUTO,
+        ManagerTask.task_type == TaskType.OVERDUE_PAYMENT,
+    )
+    if client_id is not None:
+        stmt = stmt.where(Client.id == client_id)
+        task_stmt = task_stmt.where(ManagerTask.client_id == client_id)
     clients = list(db.scalars(stmt))
     client_map = {client.id: client for client in clients}
     client_ids = list(client_map.keys())
-    if not client_ids:
-        return
 
     plans = list(
-        db.scalars(select(InstallmentPlan).where(InstallmentPlan.client_id.in_(client_ids)))
+        db.scalars(select(InstallmentPlan).where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current()))
     )
     plan_ids = [plan.id for plan in plans]
     plan_client_map = {plan.id: plan.client_id for plan in plans}
@@ -281,101 +321,88 @@ def sync_overdue_tasks(db: Session, user: User) -> None:
 
     schedule_ids = [schedule.id for schedule in schedules]
 
-    open_auto_tasks = list(
-        db.scalars(
-            select(ManagerTask).where(
-                ManagerTask.organization_id == user.organization_id,
-                ManagerTask.source == TaskSource.AUTO,
-                ManagerTask.task_type == TaskType.OVERDUE_PAYMENT,
-                ManagerTask.status == TaskStatus.OPEN,
-            )
-        )
-    )
-    tasks_by_schedule = {
-        task.payment_schedule_id: task
-        for task in open_auto_tasks
-        if task.payment_schedule_id is not None
-    }
+    open_auto_tasks = list(db.scalars(task_stmt.where(ManagerTask.status == TaskStatus.OPEN)))
+    tasks_by_schedule = {task.payment_schedule_id: task for task in open_auto_tasks}
 
     latest_handled_tasks: dict[UUID, ManagerTask] = {}
     if schedule_ids:
-        handled_tasks = list(
-            db.scalars(
-                select(ManagerTask).where(
-                    ManagerTask.organization_id == user.organization_id,
-                    ManagerTask.task_type == TaskType.OVERDUE_PAYMENT,
-                    ManagerTask.payment_schedule_id.in_(schedule_ids),
-                    ManagerTask.status.in_((TaskStatus.DONE, TaskStatus.DISMISSED)),
-                )
-            )
+        handled_tasks = db.scalars(
+            task_stmt.where(
+                ManagerTask.payment_schedule_id.in_(schedule_ids),
+                ManagerTask.status.in_((TaskStatus.DONE, TaskStatus.DISMISSED)),
+            ).order_by(ManagerTask.completed_at.desc().nulls_last(), ManagerTask.updated_at.desc())
         )
-        for task in sorted(
-            handled_tasks,
-            key=lambda item: (item.completed_at or date.min, item.updated_at),
-            reverse=True,
-        ):
+        for task in handled_tasks:
             if task.payment_schedule_id and task.payment_schedule_id not in latest_handled_tasks:
                 latest_handled_tasks[task.payment_schedule_id] = task
 
-    active_schedule_ids: set[UUID] = set()
+    active_tasks: set[UUID] = set()
     for schedule in schedules:
-        client_id = plan_client_map.get(schedule.installment_plan_id)
-        client = client_map.get(client_id)
-        if client is None:
-            continue
-        if client.status in (ClientStatus.CANCELLED, ClientStatus.COMPLETED):
-            continue
-
-        if not is_schedule_overdue(schedule, today):
+        client = client_map[plan_client_map[schedule.installment_plan_id]]
+        promise = getattr(schedule, "pending_promise_date", None)
+        if schedule.overdue_waived or (not promise and not is_schedule_overdue(schedule, today)):
             continue
 
         overdue_days = schedule_overdue_days(schedule, today)
-        active_schedule_ids.add(schedule.id)
-        schedule_due = effective_due_date(schedule)
-        title = _build_task_title(client.full_name, overdue_days, schedule_due)
-
-        handled = latest_handled_tasks.get(schedule.id)
-        if handled is not None:
-            handled_days = handled.overdue_days or 0
-            if _overdue_escalation_tier(overdue_days) <= _overdue_escalation_tier(handled_days):
-                continue
+        if promise:
+            action = "Обещание нарушено" if promise < today else "Проверить оплату"
+            amount = f" · {schedule.promised_amount} ₽" if schedule.promised_amount else ""
+            title = f"{action} к {promise:%d.%m.%Y}{amount}: {client.full_name}"
+        else:
+            title = _build_task_title(client.full_name, overdue_days, effective_due_date(schedule))
 
         existing = tasks_by_schedule.get(schedule.id)
+        handled = latest_handled_tasks.get(schedule.id)
+        if existing is None and handled is not None:
+            if _was_auto_closed(handled):
+                existing = handled
+                if handled.auto_closed is None:
+                    existing.note = None  # служебный текст старой синхронизации
+                existing.status = TaskStatus.OPEN
+                existing.completed_at = existing.completed_by = None
+                existing.auto_closed = None
+            elif schedule.id != new_promise_id and (
+                (promise and promise >= today)
+                or _overdue_escalation_tier(overdue_days)
+                <= _overdue_escalation_tier(handled.overdue_days or 0)
+            ):
+                continue
+
         if existing:
+            active_tasks.add(existing.id)
             existing.overdue_days = overdue_days
-            existing.title = title
+            existing.title = title[:255]
             existing.assigned_manager_id = client.assigned_manager_id
-            existing.due_date = today
+            existing.due_date = promise or today
             continue
 
         db.add(
             ManagerTask(
-                organization_id=user.organization_id,
+                organization_id=organization_id,
                 client_id=client.id,
                 assigned_manager_id=client.assigned_manager_id,
                 payment_schedule_id=schedule.id,
                 task_type=TaskType.OVERDUE_PAYMENT,
                 status=TaskStatus.OPEN,
                 source=TaskSource.AUTO,
-                title=title,
+                title=title[:255],
                 overdue_days=overdue_days,
-                due_date=today,
+                due_date=promise or today,
             )
         )
 
     for task in open_auto_tasks:
-        if task.payment_schedule_id and task.payment_schedule_id not in active_schedule_ids:
+        if task.id not in active_tasks:
             task.status = TaskStatus.DISMISSED
-            task.note = "Просрочка закрыта"
+            task.auto_closed = True
+            task.completed_by = None
             task.completed_at = today
-
-    db.commit()
 
 
 def _should_sync_tasks(organization_id: UUID) -> bool:
     now = monotonic()
-    last = _last_task_sync_at.get(organization_id, 0.0)
-    if now - last < _TASK_SYNC_INTERVAL_SEC:
+    last = _last_task_sync_at.get(organization_id)
+    if last is not None and now - last < _TASK_SYNC_INTERVAL_SEC:
         return False
     _last_task_sync_at[organization_id] = now
     return True
@@ -447,7 +474,7 @@ def list_manager_tasks(
     *,
     status: TaskStatus | None = TaskStatus.OPEN,
 ) -> list[ManagerTaskResponse]:
-    if _should_sync_tasks(user.organization_id):
+    if user.role != UserRole.CALL_CENTER and _should_sync_tasks(user.organization_id):
         sync_overdue_tasks(db, user)
         sync_first_payment_tasks(db, user)
 
@@ -495,9 +522,12 @@ def update_manager_task(
 
     if status is not None:
         task.status = status
+        task.auto_closed = False
         if status in (TaskStatus.DONE, TaskStatus.DISMISSED):
-            task.completed_at = date.today()
+            task.completed_at = local_today()
             task.completed_by = user.id
+        else:
+            task.completed_at = task.completed_by = None
     if note is not None:
         task.note = note
 

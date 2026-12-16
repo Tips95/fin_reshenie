@@ -30,6 +30,7 @@ import {
 } from "@/lib/validation";
 import type { CivilCaseExecutorOption } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { notifyLeadChange } from "@/modules/questionnaires/useLeadPool";
 
 export default function NewCivilCasePage() {
   const { user } = useAuth();
@@ -39,6 +40,7 @@ export default function NewCivilCasePage() {
   const [managers, setManagers] = useState<CivilCaseExecutorOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [questionnaireId, setQuestionnaireId] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
@@ -60,6 +62,7 @@ export default function NewCivilCasePage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    setQuestionnaireId(params.get("questionnaire_id") || undefined);
     const fullName = params.get("full_name");
     const phone = params.get("phone");
     if (!fullName && !phone) return;
@@ -116,6 +119,7 @@ export default function NewCivilCasePage() {
     setError(null);
     try {
       const created = await civilCasesApi.create({
+        questionnaire_id: questionnaireId,
         full_name: form.full_name.trim().replace(/\s+/g, " "),
         phone: form.phone.trim(),
         price: form.price.trim(),
@@ -124,6 +128,7 @@ export default function NewCivilCasePage() {
         assigned_executor_id: form.assigned_executor_id || null,
         concluding_manager_id: form.concluding_manager_id || null,
       });
+      if (questionnaireId) notifyLeadChange();
       router.replace(`/civil-cases/${created.id}`);
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : "Не удалось создать дело");
@@ -140,8 +145,8 @@ export default function NewCivilCasePage() {
     <div className="page-stack">
       <PageHeader
         title="Новое гражданское дело"
-        subtitle="Кто заключил клиента и кто ведёт дело: исполнитель или менеджер сам"
-        back={<BackLink href="/civil-cases">К списку дел</BackLink>}
+        subtitle={questionnaireId ? "После сохранения дело будет привязано к лиду." : "Кто заключил клиента и кто ведёт дело: исполнитель или менеджер сам"}
+        back={questionnaireId ? <BackLink href="/leads">К лидам</BackLink> : <BackLink href="/civil-cases">К списку дел</BackLink>}
       />
 
       {error ? <p className="alert-danger">{error}</p> : null}

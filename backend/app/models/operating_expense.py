@@ -1,7 +1,8 @@
 import uuid
+from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Integer, Numeric, String
+from sqlalchemy import Boolean, Date, Enum, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -43,3 +44,16 @@ class OperatingExpense(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     organization: Mapped["Organization"] = relationship(back_populates="operating_expenses")
     payments: Mapped[list["ExpensePayment"]] = relationship(back_populates="expense")
+
+
+class ExpenseBudget(Base):
+    """План статьи с указанного месяца до следующего изменения."""
+
+    __tablename__ = "expense_budgets"
+
+    expense_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("operating_expenses.id", ondelete="RESTRICT"), primary_key=True
+    )
+    effective_month: Mapped[date] = mapped_column(Date, primary_key=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False)

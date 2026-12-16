@@ -24,7 +24,7 @@ from app.services.access import (
     get_organization_pricing_tier,
 )
 from app.services.audit import log_audit
-from app.services.installment_schedule import create_payment_schedule_models
+from app.services.installment_schedule import create_tier_plan, lock_finances, single_plan
 
 router = APIRouter()
 
@@ -55,7 +55,8 @@ def create_installment_plan(
     current_user: User = Depends(require_owner_or_manager),
     db: Session = Depends(get_db),
 ) -> InstallmentPlan:
-    client = ensure_client_write_access(db, current_user, client_id)
+    ensure_client_write_access(db, current_user, client_id)
+    client = lock_finances(db, client_id)
 
     if payload.pricing_tier_id is not None:
         tier = get_organization_pricing_tier(
@@ -76,26 +77,9 @@ def create_installment_plan(
                 detail="Не найден подходящий тариф",
             )
 
-    start_date = payload.start_date or client.contract_date
-    total_amount = payload.total_amount or tier.total_cost
-
-    plan = InstallmentPlan(
-        client_id=client.id,
-        pricing_tier_id=tier.id,
-        total_amount=total_amount,
-        start_date=start_date,
-        total_months=tier.total_months,
+    plan = create_tier_plan(
+        db, client=client, tier=tier, total_amount=payload.total_amount, start_date=payload.start_date,
     )
-    db.add(plan)
-    db.flush()
-
-    schedules = create_payment_schedule_models(
-        pricing_tier=tier,
-        start_date=start_date,
-        installment_plan_id=plan.id,
-    )
-    db.add_all(schedules)
-    db.flush()
 
     log_audit(
         db,
@@ -119,25 +103,17 @@ def generate_installment_from_tier(
     current_user: User = Depends(require_owner_or_manager),
     db: Session = Depends(get_db),
 ) -> InstallmentPlan:
-    from app.api.clients import _create_installment_for_client
-    from app.models.enums import EngagementStage
-
-    client = ensure_client_write_access(db, current_user, client_id)
-    if client.engagement_stage != EngagementStage.BANKRUPTCY:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Автоматический график доступен только клиентам на банкротстве",
-        )
-
-    client.debt_amount = payload.debt_amount
-    if payload.contract_date is not None:
-        client.contract_date = payload.contract_date
-
-    plan = _create_installment_for_client(
-        db,
-        client=client,
-        organization_id=current_user.organization_id,
+    ensure_client_write_access(db, current_user, client_id)
+    client = lock_finances(db, client_id)
+    start = payload.contract_date or client.contract_date
+    tier = find_pricing_tier(
+        db, organization_id=current_user.organization_id, debt_amount=payload.debt_amount, contract_date=start,
     )
+    if tier is None:
+        raise HTTPException(422, "Не найден подходящий тариф")
+    plan = create_tier_plan(db, client=client, tier=tier, start_date=start, fill_empty_manual=True)
+    client.debt_amount = payload.debt_amount
+    client.contract_date = start
     log_audit(
         db,
         user=current_user,
@@ -177,10 +153,14 @@ def update_installment_plan(
     current_user: User = Depends(require_owner_or_manager),
     db: Session = Depends(get_db),
 ) -> InstallmentPlan:
-    client = ensure_client_write_access(db, current_user, client_id)
+    ensure_client_write_access(db, current_user, client_id)
+    lock_finances(db, client_id)
+    single_plan(db, client_id)
     plan = get_installment_plan_for_client(db, plan_id=plan_id, client_id=client_id)
 
     old_total = plan.total_amount
+    if payload.total_amount < sum(row.paid_amount for row in plan.payment_schedules):
+        raise HTTPException(422, "Сумма договора не может быть меньше уже оплаченного")
     update_installment_plan_total_amount(db, plan, new_total=payload.total_amount)
 
     log_audit(

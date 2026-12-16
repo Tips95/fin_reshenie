@@ -12,6 +12,7 @@ import {
   FormField,
   Input,
   LoadingState,
+  Modal,
   PageHeader,
   PhoneInput,
   SectionTitle,
@@ -19,7 +20,7 @@ import {
   StatCard,
 } from "@/components/ui";
 import { ApiRequestError, usersApi } from "@/lib/api-client";
-import { statusLabel } from "@/lib/format";
+import { formatDate, statusLabel } from "@/lib/format";
 import { PHONE_PREFIX, formatPhoneDisplay } from "@/lib/phone";
 import {
   collectErrors,
@@ -31,7 +32,7 @@ import {
   validatePhoneOptional,
 } from "@/lib/validation";
 import { AGENT_CURATOR_ROLES } from "@/lib/organization-features";
-import type { User, UserRole } from "@/lib/types";
+import type { LeadSchedule, User, UserRole } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
 const emptyForm = {
@@ -103,6 +104,74 @@ export function confirmRemoveUser(fullName: string): boolean {
   return window.confirm(
     `Удалить «${fullName}»?\n\nСотрудник пропадёт из списков и больше не сможет войти, его логин освободится. ` +
       "Клиенты, платежи и история действий сохранятся под его именем. Отменить удаление нельзя.",
+  );
+}
+
+const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+function RotationHours({ person, onSave }: { person: User; onSave: (user: User) => void }) {
+  const [draft, setDraft] = useState<LeadSchedule | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const hours = person.lead_schedule;
+
+  async function save(value: LeadSchedule | null) {
+    setBusy(true);
+    setError("");
+    try {
+      onSave(await usersApi.update(person.id, { lead_schedule: value }));
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Не удалось изменить расписание");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="link-brand text-[11px]"
+        onClick={() => {
+          setError("");
+          setDraft(hours ?? { days: [0, 1, 2, 3, 4], start: "09:00", end: "18:00", away_until: null });
+        }}
+      >
+        {hours ? `${hours.days.map(day => weekdays[day]).join(", ")} · ${hours.start}–${hours.end}` : "График: без ограничений"}
+        {hours?.away_until ? ` · отсутствует по ${formatDate(hours.away_until)}` : ""}
+      </button>
+      {draft && (
+        <Modal open onClose={() => !busy && setDraft(null)} title="График раздачи" description={`${person.full_name} · время московское`}>
+          <form className="space-y-3" onSubmit={event => { event.preventDefault(); void save(draft); }}>
+            <div className="flex flex-wrap gap-1">
+              {weekdays.map((day, i) => (
+                <Button key={day} type="button" size="sm" aria-pressed={draft.days.includes(i)}
+                  variant={draft.days.includes(i) ? "primary" : "secondary"}
+                  onClick={() => setDraft({ ...draft, days: draft.days.includes(i)
+                    ? draft.days.filter(d => d !== i) : [...draft.days, i] })}>
+                  {day}
+                </Button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <FormField label="Начало"><Input type="time" required value={draft.start} onChange={e => setDraft({ ...draft, start: e.target.value })} /></FormField>
+              <FormField label="Конец"><Input type="time" required value={draft.end} onChange={e => setDraft({ ...draft, end: e.target.value })} /></FormField>
+            </div>
+            <FormField label="Отсутствует по дату включительно">
+              <Input type="date" value={draft.away_until ?? ""} onChange={e => setDraft({ ...draft, away_until: e.target.value || null })} />
+            </FormField>
+            {draft.away_until && <button type="button" className="link-brand text-xs" onClick={() => setDraft({ ...draft, away_until: null })}>Убрать отсутствие</button>}
+            {!draft.days.length || draft.start >= draft.end ? <p className="alert-danger">Выберите дни и укажите конец смены позже начала.</p> : null}
+            {error && <p className="alert-danger">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" disabled={busy || !draft.days.length || draft.start >= draft.end}>Сохранить</Button>
+              {hours && <Button type="button" variant="secondary" disabled={busy} onClick={() => void save(null)}>Снять ограничения</Button>}
+            </div>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -580,6 +649,9 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                             >
                               {item.in_lead_rotation === false ? "Не в раздаче" : "В раздаче"}
                             </button>
+                          )}
+                          {(item.role === "manager" || item.role === "head_manager") && (
+                            <RotationHours person={item} onSave={updated => setUsers(rows => rows.map(row => row.id === updated.id ? updated : row))} />
                           )}
                         </div>
                       </td>

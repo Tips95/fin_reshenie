@@ -54,7 +54,7 @@ def _month_periods(months: int, today: date | None = None) -> list[tuple[str, da
 
 def _visible_clients(db: Session, user: User) -> list[Client]:
     stmt = select(Client).where(Client.is_deleted.is_(False))
-    stmt = apply_client_visibility_filter(stmt, user)
+    stmt = apply_client_visibility_filter(stmt, user, include_archived=user.role == UserRole.OWNER)
     return list(db.scalars(stmt))
 
 
@@ -173,7 +173,7 @@ def get_analytics_overview(db: Session, user: User, *, months: int = 6) -> Analy
             mandatory_by_client[item.client_id].append(item)
 
         plans = list(
-            db.scalars(select(InstallmentPlan).where(InstallmentPlan.client_id.in_(client_ids)))
+            db.scalars(select(InstallmentPlan).where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current()))
         )
         plan_ids = [plan.id for plan in plans]
         for plan in plans:
@@ -200,6 +200,7 @@ def get_analytics_overview(db: Session, user: User, *, months: int = 6) -> Analy
         schedule_by_client,
         plan_total_by_client,
     )
+    archived_ids = {client.id for client in clients if getattr(client, "archived_at", None) is not None}
 
     monthly_expenses = Decimal("0.00")
     today = date.today()
@@ -283,12 +284,12 @@ def get_analytics_overview(db: Session, user: User, *, months: int = 6) -> Analy
 
     collection_summary = get_document_collection_paid_totals(db, client_ids)
     summary = AnalyticsSummary(
-        clients_count=len(clients),
+        clients_count=len(clients) - len(archived_ids),
         collected_total=sum((item.collected_total for item in client_profits), Decimal("0.00")),
         profit_total=sum((item.profit for item in client_profits), Decimal("0.00"))
         + collection_summary.collection_cash,
         schedule_remainder_total=sum(
-            (item.schedule_remainder for item in client_profits),
+            (item.schedule_remainder for item in client_profits if item.client_id not in archived_ids),
             Decimal("0.00"),
         ),
         monthly_expenses=monthly_expenses,
@@ -301,4 +302,8 @@ def get_analytics_overview(db: Session, user: User, *, months: int = 6) -> Analy
         ),
     )
 
-    return AnalyticsOverview(summary=summary, trends=trends, client_profits=client_profits)
+    return AnalyticsOverview(
+        summary=summary,
+        trends=trends,
+        client_profits=[item for item in client_profits if item.client_id not in archived_ids],
+    )

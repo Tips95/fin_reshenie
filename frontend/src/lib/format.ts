@@ -1,3 +1,12 @@
+import type { PaymentMethod } from "./types";
+
+export const paymentMethods: Record<PaymentMethod, string> = {
+  cash: "Наличные",
+  transfer: "Перевод",
+  bank: "Банковский счёт",
+  unknown: "Не указан",
+};
+
 function normalizeRubles(value: string | number): number {
   const amount = typeof value === "string" ? Number(value) : value;
   if (!Number.isFinite(amount)) return NaN;

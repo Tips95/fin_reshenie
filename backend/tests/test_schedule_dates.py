@@ -96,6 +96,7 @@ def test_adjusting_first_due_date_shifts_the_rest_and_contract_date():
     client = SimpleNamespace(contract_date=date(2026, 3, 10))
     plan = SimpleNamespace(
         id="plan",
+        client_id="client",
         start_date=date(2026, 3, 10),
         client=client,
         total_months=3,
@@ -126,7 +127,8 @@ def test_adjusting_first_due_date_shifts_the_rest_and_contract_date():
         installment_plan_id="plan",
     )
     db = MagicMock()
-    db.scalars.side_effect = [[month2, month3], [month1, month2, month3]]
+    db.scalar.return_value = SimpleNamespace(archived_at=None)
+    db.scalars.side_effect = [[plan], [month2, month3], [month1, month2, month3]]
 
     update_schedule_item(db, month1, due_date=date(2026, 6, 12))
 
@@ -145,6 +147,7 @@ def test_adjusting_later_month_shifts_only_the_following_ones():
     client = SimpleNamespace(contract_date=date(2026, 3, 10))
     plan = SimpleNamespace(
         id="plan",
+        client_id="client",
         start_date=date(2026, 3, 10),
         client=client,
         total_months=3,
@@ -168,7 +171,8 @@ def test_adjusting_later_month_shifts_only_the_following_ones():
         installment_plan_id="plan",
     )
     db = MagicMock()
-    db.scalars.side_effect = [[month3], [month2, month3]]
+    db.scalar.return_value = SimpleNamespace(archived_at=None)
+    db.scalars.side_effect = [[plan], [month3], [month2, month3]]
 
     update_schedule_item(db, month2, due_date=date(2026, 8, 4))
 
@@ -195,7 +199,7 @@ def test_redistribute_splits_the_remainder_evenly_and_keeps_the_total():
 
     from app.services.schedule_management import update_schedule_item
 
-    plan = SimpleNamespace(id="plan", total_months=3, total_amount=Decimal("60000.00"))
+    plan = SimpleNamespace(id="plan", client_id="client", total_months=3, total_amount=Decimal("60000.00"))
     month1 = _editable_month(
         month_number=1,
         due_date=date(2026, 3, 10),
@@ -213,7 +217,8 @@ def test_redistribute_splits_the_remainder_evenly_and_keeps_the_total():
         planned_amount=Decimal("30000.00"),
     )
     db = MagicMock()
-    db.scalars.side_effect = [[month1, month2, month3], [month1, month2, month3]]
+    db.scalar.return_value = SimpleNamespace(archived_at=None)
+    db.scalars.side_effect = [[plan], [month1, month2, month3], [month1, month2, month3]]
 
     update_schedule_item(
         db,
@@ -241,7 +246,7 @@ def test_redistribute_splits_the_remainder_evenly_and_keeps_the_total():
     )
     month1.planned_amount = Decimal("10000.00")
     plan.total_amount = Decimal("60000.00")
-    db.scalars.side_effect = [[month1, paid_month, open_month], [month1, paid_month, open_month]]
+    db.scalars.side_effect = [[plan], [month1, paid_month, open_month], [month1, paid_month, open_month]]
 
     update_schedule_item(
         db,
@@ -254,7 +259,7 @@ def test_redistribute_splits_the_remainder_evenly_and_keeps_the_total():
     assert open_month.planned_amount == Decimal("25000.00")
 
     month1.planned_amount = Decimal("10000.00")
-    db.scalars.side_effect = [[month1]]
+    db.scalars.side_effect = [[plan], [month1]]
     try:
         update_schedule_item(
             db,

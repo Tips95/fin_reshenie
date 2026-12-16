@@ -213,7 +213,7 @@ export function LeadClientHeader({
           <div className="min-w-0">
             <p className="text-xs text-muted">Перезвонить</p>
             <p className="mt-0.5 truncate text-sm font-semibold text-status-warning-text">
-              {formatDate(item.next_call_at)}
+              {formatDate(item.next_call_at)} {item.next_call_time && `${item.next_call_time} МСК`}
             </p>
           </div>
         ) : null}

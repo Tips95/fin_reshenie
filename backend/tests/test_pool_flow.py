@@ -1,0 +1,330 @@
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.orm import Session
+
+from app.api.questionnaires import get_pool_leads
+from app.core.time import LOCAL_TZ, local_today
+from app.models import (
+    Base, CivilCase, Client, ClientQuestionnaire, Notification, Organization,
+    PoolLeadAssignment, QuestionnaireCall, User,
+)
+from app.models.enums import EngagementStage, LeadStatus, UserRole
+from app.schemas.civil_case import CivilCaseCreate
+from app.schemas.questionnaire import (
+    PoolLeadAccept, PoolLeadCreate, PoolLeadReassign, PoolLeadTransfer,
+    QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
+)
+from app.services import questionnaires as leads
+from app.services.civil_cases import create_civil_case, to_civil_case_response
+from app.services.document_collection import (
+    convert_client_to_bankruptcy, record_document_collection_payment,
+    revert_client_to_document_collection,
+)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    engine = create_engine("sqlite://")
+    with engine.connect() as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+    Base.metadata.create_all(engine)
+    # Не запускать внешнюю доставку и её независимую сессию даже после commit.
+    notify = leads.notify
+
+    def local_notify(session, **kwargs):
+        if kwargs.get("push"):
+            current = session.get(ClientQuestionnaire, kwargs["questionnaire_id"])
+            assert current.assigned_manager_id in kwargs["recipient_ids"]
+            assert current.pool_assigned_at
+        kwargs["push"] = False
+        notify(session, **kwargs)
+
+    monkeypatch.setattr(leads, "notify", local_notify)
+    try:
+        with Session(engine, autoflush=False, expire_on_commit=False) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
+def staff(db, role, name, org):
+    user = User(organization=org, role=role, full_name=name, password_hash="unused")
+    db.add(user)
+    db.flush()
+    return user
+
+
+@pytest.fixture
+def team(db):
+    org = Organization(name="Тест")
+    return (
+        staff(db, UserRole.OPERATOR, "Оператор", org),
+        staff(db, UserRole.MANAGER, "А", org),
+        staff(db, UserRole.OWNER, "Руководитель", org),
+    )
+
+
+def new_lead(db, operator, phone="+79280001133"):
+    return leads.create_pool_lead(db, operator, PoolLeadCreate(
+        phone=phone, full_name="Иванов Иван", note="Позвонить", lead_source="  Сайт · форма  ",
+    ))
+
+
+def expire(db, item):
+    item.pool_assigned_at = datetime.now(timezone.utc) - timedelta(minutes=21)
+    db.commit()
+    return leads.pass_expired_pool_leads(db)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_timeout_is_final_once_per_person_per_round(db, team, count):
+    operator, first, owner = team
+    managers = [first] + [staff(db, UserRole.MANAGER, n, owner.organization) for n in "БВ"[:count-1]]
+    head = staff(db, UserRole.HEAD_MANAGER, "Начальник", owner.organization)
+    head.in_lead_rotation = False
+    db.flush()
+    item = new_lead(db, operator)
+    for i, person in enumerate(managers):
+        assert item.assigned_manager_id == person.id
+        assert expire(db, item) == int(i < count - 1)
+    assert item.pool_needs_attention and item.assigned_manager_id is None
+    assert item.pool_pass_count == count - 1 and leads.pool_accept_deadline(item) is None
+    assert leads.pass_expired_pool_leads(db) == 0
+    assert leads.pass_expired_pool_leads(db) == 0
+    history = db.scalars(select(PoolLeadAssignment)).all()
+    assert len(history) == count
+    assert all(row.release_reason == "timeout" and row.released_at and not row.accepted_at for row in history)
+    alerts = db.scalars(select(Notification.recipient_id).where(Notification.kind == "pool_attention")).all()
+    assert len(alerts) == 3 and set(alerts) == {operator.id, head.id, owner.id}
+    stats = leads.pool_manager_stats(db, owner)
+    assert sum(row.missed for row in stats) == count
+    assert sum(row.received for row in stats) == count
+    item = leads.reassign_pool_lead(db, owner, item.id, PoolLeadReassign(manager_id=first.id))
+    assert item.pool_round == 1 and not item.pool_needs_attention
+    assert expire(db, item) == int(count > 1)
+    if count > 1:
+        assert item.assigned_manager_id == managers[1].id
+    assert len(db.scalars(select(PoolLeadAssignment)).all()) == count + 1 + int(count > 1)
+
+
+def test_schedule_and_manual_owner(db, team, monkeypatch):
+    operator, manager, owner = team
+    monday = datetime(2026, 12, 14, 9, tzinfo=LOCAL_TZ)
+    monkeypatch.setattr(leads, "local_now", lambda: monday)
+    schedule = dict(days=[0], start="09:00", end="18:00")
+    manager.lead_schedule = {**schedule, "away_until": monday.date().isoformat()}
+    db.flush()
+    item = new_lead(db, operator)
+    assert item.assigned_manager_id is None and item.pool_needs_attention
+    manager.lead_schedule = schedule
+    db.flush()
+    assert leads.next_pool_assignee(db, owner.organization_id) == manager
+    assert not leads._on_shift(manager, monday.replace(hour=18))
+    assert not leads._on_shift(manager, monday + timedelta(days=1))
+    item = leads.reassign_pool_lead(db, owner, item.id, PoolLeadReassign(manager_id=manager.id))
+    item = leads.transfer_pool_lead(db, manager, item.id, PoolLeadTransfer(target="owner"))
+    assert item.assigned_manager_id == owner.id and leads.pool_accept_deadline(item) is None
+    assert expire(db, item) == 0 and not item.pool_needs_attention
+
+
+def test_manual_assign_close_and_reopen_keep_separate_history(db, team):
+    operator, manager, owner = team
+    item = new_lead(db, operator)
+    assert expire(db, item) == 0
+    item = leads.assign_questionnaire(db, owner, item.id, QuestionnaireAssignRequest(manager_id=manager.id))
+    assert not item.pool_needs_attention and leads.pool_accept_deadline(item)
+    item = leads.mark_questionnaire_unqualified(db, manager, item.id, QuestionnaireUnqualifyRequest(reason="Отказ"))
+    assert get_pool_leads(owner, db) == []
+    assert item.unqualified_reason == "Отказ" and not leads.pool_accept_deadline(item)
+    item = leads.reopen_questionnaire(db, owner, item.id)
+    assert leads.pool_accept_deadline(item)
+    history = db.scalars(select(PoolLeadAssignment).order_by(PoolLeadAssignment.pool_round)).all()
+    assert [row.release_reason for row in history] == ["timeout", "unqualified", None]
+
+
+def test_pool_list_one_read_no_deadline_processing_and_callback(db, team):
+    operator, manager, owner = team
+    item = new_lead(db, operator)
+    item.pool_assigned_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    db.commit()
+    statements = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(db.bind, "before_cursor_execute", capture)
+    try:
+        rows = get_pool_leads(owner, db, active_only=True)
+    finally:
+        event.remove(db.bind, "before_cursor_execute", capture)
+    assert len(statements) == 1 and statements[0].startswith("SELECT")
+    assert "questionnaire_comments" not in statements[0] and "client_questionnaires.debts" not in statements[0]
+    assert rows[0].lead_source == "Сайт · форма" and rows[0].pool_accept_deadline
+    day = local_today() + timedelta(days=3)
+    item.pool_assigned_at = datetime.now(timezone.utc)
+    db.commit()
+    accepted = leads.accept_pool_lead(db, manager, item.id, PoolLeadAccept(
+        outcome="no_answer", next_call_at=day.isoformat(), next_call_time="09:05", comment="занято",
+    ))
+    response = leads.to_questionnaire_response(accepted).model_dump(mode="json")
+    assert response["next_call_time"] == "09:05" and response["next_call_at"] == day.isoformat()
+    assert response["calls"][0]["outcome"] == response["contact_outcome"] == "no_answer"
+    brief = get_pool_leads(manager, db)[0]
+    assert brief.next_call_at == day and brief.next_call_time == "09:05"
+    assert brief.contact_outcome == "no_answer" and brief.contact_comment == "занято"
+    assert brief.pool_accept_deadline is None
+    assert get_pool_leads(owner, db, limit=1, offset=1) == []
+    with pytest.raises(ValidationError):
+        PoolLeadAccept(outcome="no_answer", next_call_time="24:05")
+    with pytest.raises(ValidationError):
+        PoolLeadAccept(outcome="answered")
+    with pytest.raises(ValidationError):
+        PoolLeadCreate(phone=item.phone, full_name=item.full_name, note="x", lead_source="x" * 101)
+
+
+def civil_payload(item, **overrides):
+    values = dict(questionnaire_id=item.id, full_name=item.full_name, phone=item.phone,
+                  appeal_date=local_today(), price=100_000, subject="Спор о долге")
+    return CivilCaseCreate(**{**values, **overrides})
+
+
+def test_civil_failure_after_flush_leaves_assignment_open(db, team, monkeypatch):
+    operator, manager, _owner = team
+    item = new_lead(db, operator)
+
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr("app.services.civil_cases.log_audit", fail_audit)
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        create_civil_case(db, manager, civil_payload(item))
+    db.rollback()
+    assert db.scalar(select(func.count(CivilCase.id))) == 0
+    assert item.lead_status == LeadStatus.NEW and leads.pool_accept_deadline(item)
+    assert db.scalar(select(PoolLeadAssignment)).released_at is None
+    assert leads.call_center_payouts(db, operator).total_amount == 0
+
+
+def test_civil_case_conversion_atomic_unique_and_distinct(db, team):
+    operator, manager, owner = team
+    item = new_lead(db, operator)
+    for invalid in [dict(assigned_executor_id=uuid4()), dict(phone="+79284445566")]:
+        with pytest.raises(HTTPException) as error:
+            create_civil_case(db, manager, civil_payload(item, **invalid))
+        assert error.value.status_code == 422
+        assert item.lead_status == LeadStatus.NEW and leads.pool_accept_deadline(item)
+    other = staff(db, UserRole.MANAGER, "Другой", owner.organization)
+    outsider = staff(db, UserRole.OWNER, "Чужой", Organization(name="Другая"))
+    for user in [other, outsider]:
+        with pytest.raises(HTTPException) as error:
+            create_civil_case(db, user, civil_payload(item))
+        assert error.value.status_code == 404
+    case = create_civil_case(db, manager, civil_payload(item))
+    assert item.civil_case_id == case.id
+    response = to_civil_case_response(case)
+    assert response.questionnaire_id == item.id and response.brought_by_id == operator.id
+    assert response.call_center_fee == Decimal("5000.00")
+    brief = get_pool_leads(owner, db)[0]
+    assert brief.civil_case_id == case.id and brief.client_id is None
+    assert brief.lead_status == LeadStatus.CONVERTED and brief.pool_accept_deadline is None
+    assert brief.pool_accepted_at and not brief.showed_at and not brief.call_attempts
+    assert not get_pool_leads(owner, db, active_only=True)
+    assert expire(db, item) == 0
+    history = db.scalar(select(PoolLeadAssignment))
+    assert history.release_reason == "civil_case" and history.released_at and history.accepted_at
+    with pytest.raises(HTTPException) as error:
+        create_civil_case(db, manager, civil_payload(item))
+    assert error.value.status_code == 409
+    with pytest.raises(HTTPException):
+        leads.create_client_from_questionnaire(db, manager, item.id, QuestionnaireCreateClientRequest(visit_kind="office"))
+    assert db.scalar(select(func.count(CivilCase.id))) == 1
+    payout = leads.call_center_payouts(db, operator)
+    assert payout.total_amount == 5000 and len(payout.items) == 1
+    separate = create_civil_case(db, manager, civil_payload(item, questionnaire_id=None, phone="+79281112233"))
+    assert separate.questionnaire_id is None and separate.brought_by_id is None
+    assert sum(row.contracts for row in leads.pool_manager_stats(db, owner)) == 0
+
+
+@pytest.mark.parametrize("kind", ["remote", "office", "confirmed"])
+def test_visit_and_contract_dates_do_not_move(db, team, kind):
+    operator, manager, owner = team
+    item = new_lead(db, operator)
+    with pytest.raises(HTTPException) as error:
+        leads.create_client_from_questionnaire(db, manager, item.id, QuestionnaireCreateClientRequest())
+    assert error.value.status_code == 422 and not item.showed_at and not item.pool_accepted_at
+    if kind == "confirmed":
+        item = leads.mark_showed(db, manager, item.id)
+    item, client = leads.create_client_from_questionnaire(
+        db, manager, item.id,
+        QuestionnaireCreateClientRequest(visit_kind=None if kind == "confirmed" else kind,
+                                         contract_date=date(2026, 10, 1)),
+    )
+    office = kind != "remote"
+    assert bool(item.showed_at) == office and not item.call_attempts
+    assert item.visit_kind == ("office" if office else "remote")
+    assert client.brought_by_id == operator.id and item.converted_by_id == manager.id
+    assert db.scalar(select(PoolLeadAssignment.release_reason)) == "client"
+    if office:
+        item.showed_at = datetime(2026, 11, 29, 22, tzinfo=timezone.utc)
+        db.commit()
+    before = leads.call_center_payouts(db, operator)
+    assert before.total_amount == (500 if office else 0)
+    contract = date(2026, 12, 15)
+    record_document_collection_payment(db, client, payment_date=contract)
+    db.flush()
+    convert_client_to_bankruptcy(db, client, debt_amount=Decimal("40000"), contract_date=contract)
+    db.commit()
+    expected = [("pool_client", date(2026, 11, 30))] if office else []
+    expected.append(("pool_contract", contract))
+    after = leads.call_center_payouts(db, operator)
+    assert [(row.kind, row.happened_on) for row in after.items] == expected
+    assert after.total_amount == before.total_amount + 1000
+    stats = leads.pool_manager_stats(db, owner)[0]
+    assert stats.office == int(office) and stats.contracts == 1
+    revert_client_to_document_collection(db, client)
+    db.commit()
+    assert leads.call_center_payouts(db, operator) == before
+    convert_client_to_bankruptcy(db, client, debt_amount=Decimal("40000"), contract_date=date(2027, 1, 2))
+    db.commit()
+    assert leads.call_center_payouts(db, operator) == after
+
+
+@pytest.mark.parametrize("remove", [leads.delete_pool_lead, leads.delete_questionnaire])
+def test_archive_preserves_history_and_allows_corrected_intake(db, team, remove):
+    operator, manager, owner = team
+    item = new_lead(db, operator)
+    with pytest.raises(HTTPException) as rejected:
+        leads.accept_pool_lead(db, manager, item.id, PoolLeadAccept(outcome="no_answer"))
+    assert rejected.value.status_code == 422 and not item.pool_accepted_at
+    item = leads.accept_pool_lead(db, manager, item.id, PoolLeadAccept(
+        outcome="no_answer", next_call_at=local_today() + timedelta(days=1), next_call_time="11:00",
+    ))
+    assert item.next_call_at == local_today() + timedelta(days=1)
+    remove(db, owner, item.id, reason="Дубль из CRM")
+    db.expire_all()
+    assert not get_pool_leads(owner, db) and not leads.list_questionnaires(db, owner)
+    archived = db.get(ClientQuestionnaire, item.id)
+    assert archived.archived_at and archived.unqualified_reason == "Дубль из CRM"
+    assert archived.unqualified_by_id == owner.id and archived.next_call_at is None
+    assert db.scalar(select(func.count(QuestionnaireCall.id))) == 1
+    assignment = db.scalar(select(PoolLeadAssignment))
+    assert assignment.accepted_at and assignment.released_at and assignment.release_reason == "archived"
+    assert new_lead(db, operator).id != item.id
+
+
+def test_legacy_non_pool_fee(db, team):
+    operator, manager, _owner = team
+    db.add(Client(
+        organization_id=operator.organization_id, assigned_manager_id=manager.id,
+        full_name="Петров Иван", phone="+79280001144", brought_by_id=operator.id,
+        contract_date=date(2026, 4, 10), engagement_stage=EngagementStage.BANKRUPTCY,
+    ))
+    db.commit()
+    payout = leads.call_center_payouts(db, operator)
+    assert payout.total_amount == 3000 and payout.items[0].kind == "bankruptcy"

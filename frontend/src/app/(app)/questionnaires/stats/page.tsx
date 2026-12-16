@@ -11,6 +11,7 @@ import { formatDate, moscowIsoDateOffset, todayIsoDate } from "@/lib/format";
 import { canSuperviseLeads, canUseQuestionnaires, isCallOperator } from "@/lib/organization-features";
 import type { LeadCountsByDay, LeadManagerOption, LeadStats, LeadStatsRow } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { WorkToday } from "@/modules/workspace/WorkToday";
 import { cn } from "@/lib/cn";
 
 type RangeMode = "day" | "period";
@@ -148,6 +149,7 @@ export default function LeadStatsPage() {
 
   return (
     <div className="page-stack">
+      {user?.role === "head_manager" && <WorkToday />}
       {supervises ? (
         <section className="page-group">
           <PageHeader

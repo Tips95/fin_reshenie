@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.enums import DocumentCollectionStatus
+from app.schemas.payment import PaymentMethod
 from app.services.default_pricing_tiers import MIN_DEBT_AMOUNT
 
 
@@ -19,6 +20,7 @@ class DocumentCollectionResponse(BaseModel):
     manager_commission: Decimal
     status: DocumentCollectionStatus
     paid_date: date | None
+    payment_method: PaymentMethod = "unknown"
 
 
 class DocumentCollectionUpdate(BaseModel):
@@ -30,6 +32,7 @@ class DocumentCollectionUpdate(BaseModel):
 
 class RecordDocumentCollectionPayment(BaseModel):
     payment_date: date
+    payment_method: PaymentMethod = "unknown"
 
 
 class ConvertToBankruptcyRequest(BaseModel):

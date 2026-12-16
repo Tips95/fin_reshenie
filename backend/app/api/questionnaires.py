@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -65,6 +66,7 @@ from app.services.questionnaires import (
     cancel_call_center_followup,
     request_call_center_followup,
     set_questionnaire_appointment,
+    to_questionnaire_brief,
     to_questionnaire_response,
     transfer_pool_lead,
     update_desk_lead,
@@ -98,16 +100,6 @@ def _require_lead_desk(
     return current_user
 
 
-def _to_brief(item) -> QuestionnaireBrief:
-    payload = to_questionnaire_response(item)
-    brief = QuestionnaireBrief.model_validate(payload.model_dump())
-    latest = item.calls[0] if item.calls else None
-    if latest is not None:
-        brief.contact_outcome = latest.outcome
-        brief.contact_comment = latest.comment
-    return brief
-
-
 @router.get("", response_model=list[QuestionnaireBrief])
 def get_questionnaires(
     client_id: UUID | None = Query(default=None),
@@ -137,7 +129,7 @@ def get_questionnaires(
         page=page,
         page_size=page_size,
     )
-    return [_to_brief(item) for item in items]
+    return [to_questionnaire_brief(item) for item in items]
 
 
 @router.get("/stats/daily", response_model=LeadStatsResponse)
@@ -194,8 +186,12 @@ def get_pool_manager_stats(
 def get_pool_leads(
     current_user: User = Depends(_require_lead_user),
     db: Session = Depends(get_db),
+    active_only: bool = False,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[QuestionnaireBrief]:
-    return [_to_brief(item) for item in list_pool_leads(db, current_user)]
+    items = list_pool_leads(db, current_user, active_only=active_only, limit=limit, offset=offset)
+    return [to_questionnaire_brief(item, pool_list=True) for item in items]
 
 
 @router.delete("/pool/{questionnaire_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -203,8 +199,9 @@ def remove_pool_lead(
     questionnaire_id: UUID,
     current_user: User = Depends(_require_lead_user),
     db: Session = Depends(get_db),
+    reason: Annotated[str | None, Query(max_length=2000)] = None,
 ) -> None:
-    delete_pool_lead(db, current_user, questionnaire_id)
+    delete_pool_lead(db, current_user, questionnaire_id, reason)
 
 
 @router.post("/pool", response_model=QuestionnaireResponse, status_code=status.HTTP_201_CREATED)
@@ -278,8 +275,9 @@ def remove_questionnaire(
     questionnaire_id: UUID,
     current_user: User = Depends(_require_legal_staff),
     db: Session = Depends(get_db),
+    reason: Annotated[str | None, Query(max_length=2000)] = None,
 ) -> None:
-    delete_questionnaire(db, current_user, questionnaire_id)
+    delete_questionnaire(db, current_user, questionnaire_id, reason)
 
 
 @router.post("/{questionnaire_id}/followup", response_model=QuestionnaireResponse)

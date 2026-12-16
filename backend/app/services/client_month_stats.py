@@ -41,7 +41,7 @@ def compute_due_month_stats(
         return empty_summary, {}
 
     plans = list(
-        db.scalars(select(InstallmentPlan).where(InstallmentPlan.client_id.in_(client_ids)))
+        db.scalars(select(InstallmentPlan).where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current()))
     )
     plan_ids = [plan.id for plan in plans]
     plan_by_client = {plan.client_id: plan for plan in plans}

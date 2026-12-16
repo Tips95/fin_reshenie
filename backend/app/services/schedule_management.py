@@ -6,9 +6,13 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.enums import PaymentScheduleStatus
+from app.models.enums import AuditAction, PaymentScheduleStatus
 from app.models.installment_plan import InstallmentPlan
+from app.models.payment import Payment, PaymentAllocation
 from app.models.payment_schedule import PaymentSchedule
+from app.models.user import User
+from app.services.audit import log_audit
+from app.services.installment_schedule import lock_finances, single_plan
 from app.services.schedule_dates import next_schedule_due_date
 
 
@@ -22,6 +26,9 @@ def carry_small_schedule_remainders(
     schedules: list[PaymentSchedule],
     *,
     persist: bool = False,
+    user: User | None = None,
+    changed_rows: set[UUID] | None = None,
+    paid_on: date | None = None,
 ) -> bool:
     """Закрывает почти оплаченный месяц и переносит остаток до 5 000 ₽ в конец графика."""
     grouped: dict[UUID, list[PaymentSchedule]] = {}
@@ -33,8 +40,9 @@ def carry_small_schedule_remainders(
 
     changed = False
     for plan_schedules in grouped.values():
-        if _carry_plan_remainders(db, plan_schedules):
+        if _carry_plan_remainders(db, plan_schedules, user=user, changed_rows=changed_rows, paid_on=paid_on):
             changed = True
+            db.flush()
             plan = db.get(InstallmentPlan, plan_schedules[0].installment_plan_id)
             if plan is not None:
                 _sync_plan_totals(db, plan)
@@ -46,12 +54,17 @@ def carry_small_schedule_remainders(
     return changed
 
 
-def _carry_plan_remainders(db: Session, schedules: list[PaymentSchedule]) -> bool:
+def _carry_plan_remainders(
+    db: Session, schedules: list[PaymentSchedule], *,
+    user: User | None, changed_rows: set[UUID] | None, paid_on: date | None,
+) -> bool:
     changed = False
     for _ in range(30):
         schedules.sort(key=lambda row: row.month_number)
         moved = False
         for schedule in schedules:
+            if changed_rows is not None and schedule.id not in changed_rows:
+                continue
             remainder = schedule.planned_amount - schedule.paid_amount
             if (
                 schedule.paid_amount <= Decimal("0.00")
@@ -62,7 +75,7 @@ def _carry_plan_remainders(db: Session, schedules: list[PaymentSchedule]) -> boo
 
             schedule.planned_amount = schedule.paid_amount
             if schedule.paid_date is None:
-                schedule.paid_date = date.today()
+                schedule.paid_date = paid_on or date.today()
             schedule.status = PaymentScheduleStatus.PAID
 
             last = schedules[-1]
@@ -80,7 +93,16 @@ def _carry_plan_remainders(db: Session, schedules: list[PaymentSchedule]) -> boo
             else:
                 last.planned_amount += remainder
                 _refresh_schedule_status(last)
+                if changed_rows is not None:
+                    changed_rows.add(last.id)
 
+            if user is not None:
+                log_audit(
+                    db, user=user, entity_type="payment_schedule", entity_id=schedule.id,
+                    action=AuditAction.UPDATE, field_name="small_remainder_carried",
+                    old_value=schedule.planned_amount + remainder,
+                    new_value=f"Недоплата до {SMALL_REMAINDER_LIMIT} ₽: {remainder} ₽ перенесено в месяц {schedules[-1].month_number}",
+                )
             changed = True
             moved = True
             break
@@ -268,6 +290,8 @@ def update_schedule_item(
     due_date: date | None = None,
     redistribute_remaining: bool = False,
 ) -> PaymentSchedule:
+    _lock_plan(db, schedule.installment_plan)
+    db.refresh(schedule)
     redistribution: list[tuple[PaymentSchedule, Decimal]] = []
     if planned_amount is not None:
         if planned_amount <= Decimal("0.00"):
@@ -314,6 +338,14 @@ def update_schedule_item(
     return schedule
 
 
+def _lock_plan(db: Session, plan: InstallmentPlan) -> None:
+    lock_finances(db, plan.client_id)
+    current = single_plan(db, plan.client_id)
+    if current is None or current.id != plan.id:
+        raise HTTPException(409, "График изменился, обновите карточку")
+    db.refresh(plan)
+
+
 def add_schedule_month(
     db: Session,
     plan: InstallmentPlan,
@@ -321,6 +353,7 @@ def add_schedule_month(
     planned_amount: Decimal,
     due_date: date | None = None,
 ) -> PaymentSchedule:
+    _lock_plan(db, plan)
     if planned_amount <= Decimal("0.00"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -357,9 +390,15 @@ def add_schedule_month(
 
 
 def delete_schedule_item(db: Session, schedule: PaymentSchedule) -> None:
-    if schedule.paid_amount > Decimal("0.00"):
+    _lock_plan(db, schedule.installment_plan)
+    db.refresh(schedule)
+    if (
+        schedule.paid_amount > Decimal("0.00")
+        or db.scalar(select(Payment.id).where(Payment.payment_schedule_id == schedule.id))
+        or db.scalar(select(PaymentAllocation.payment_id).where(PaymentAllocation.payment_schedule_id == schedule.id))
+    ):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Нельзя удалить месяц с уже внесёнными платежами",
         )
 

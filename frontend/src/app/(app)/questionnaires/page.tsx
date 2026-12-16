@@ -28,6 +28,7 @@ import {
   isRemoteAgent,
 } from "@/lib/organization-features";
 import { CallDeskBoard } from "@/modules/questionnaires/CallDeskBoard";
+import { WorkToday } from "@/modules/workspace/WorkToday";
 import { LeadAnketaModal } from "@/modules/questionnaires/LeadAnketaModal";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import {
@@ -65,11 +66,11 @@ function matchesStatus(item: QuestionnaireBrief, filter: StatusFilter): boolean 
   return item.lead_status === filter;
 }
 
-function formatCallbackCell(nextCallAt: string | null): { text: string; due: boolean } {
+function formatCallbackCell(nextCallAt: string | null, time: string | null): { text: string; due: boolean } {
   if (!nextCallAt) return { text: "—", due: false };
   const day = nextCallAt.slice(0, 10);
   const due = isLeadCallbackDue({ lead_status: "no_answer", next_call_at: nextCallAt });
-  return { text: formatDate(day), due };
+  return { text: time ? `${formatDate(day)} · ${time} МСК` : formatDate(day), due };
 }
 
 function formatAppointmentCell(item: QuestionnaireBrief): { text: string; due: boolean } {
@@ -274,7 +275,7 @@ function QuestionnairesPageContent() {
   return (
     <div className="page-stack">
       <PageHeader
-        title={agentMode ? "Мои клиенты" : "Лиды и анкеты"}
+        title={agentMode ? "Мои клиенты" : "Анкеты и визиты"}
         subtitle={
           agentMode
             ? "Клиенты, которых вы привели. Статус и вознаграждение — в кабинете."
@@ -451,7 +452,7 @@ function QuestionnairesPageContent() {
             <tbody>
               {visibleItems.map((item) => {
                 const due = isLeadCallbackDue(item) || isLeadAppointmentDue(item);
-                const callback = formatCallbackCell(item.next_call_at);
+                const callback = formatCallbackCell(item.next_call_at, item.next_call_time);
                 const appointment = formatAppointmentCell(item);
                 const tel = phoneToTelHref(item.phone);
                 const phoneLabel = formatPhoneDisplay(item.phone);
@@ -576,7 +577,8 @@ function QuestionnairesPageContent() {
 function QuestionnairesGate() {
   const { user, loading } = useAuth();
   if (loading || !user) return <LoadingState text="Загрузка..." />;
-  if (isCallOperator(user)) return <CallDeskBoard />;
+  if (isCallOperator(user)) return <div className="page-stack"><WorkToday /><CallDeskBoard /></div>;
+  if (user.role === "call_center") return <div className="page-stack"><WorkToday /><QuestionnairesPageContent /></div>;
   return <QuestionnairesPageContent />;
 }
 

@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { ApiRequestError, authApi, type AgentRegisterPayload } from "@/lib/api-client";
+import { ApiRequestError, authApi, pushApi, type AgentRegisterPayload } from "@/lib/api-client";
 import { clearTokens, isAuthenticated, setTokens } from "@/lib/auth-storage";
 import { legalHomePath } from "@/lib/organization-features";
 import type { TokenResponse, User } from "@/lib/types";
@@ -70,10 +70,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [startSession],
   );
 
-  const logout = useCallback(() => {
-    clearTokens();
-    setUser(null);
-    router.push("/login");
+  const logout = useCallback(async () => {
+    try {
+      if ("serviceWorker" in navigator && "PushManager" in window) {
+        const registration = await navigator.serviceWorker.getRegistration("/");
+        const current = await registration?.pushManager.getSubscription();
+        if (current) {
+          // apiFetch считывает токен до первого await. Сбой сервера не мешает локальной отписке.
+          void pushApi.unsubscribe(current.endpoint).catch(() => {});
+          void current.unsubscribe().catch(() => {});
+        }
+        void registration?.getNotifications().then((items) => items.forEach((item) => item.close())).catch(() => {});
+      }
+    } catch {
+      // Выход доступен и при запрете браузером доступа к подпискам.
+    } finally {
+      clearTokens();
+      setUser(null);
+      router.push("/login");
+    }
   }, [router]);
 
   const value = useMemo(

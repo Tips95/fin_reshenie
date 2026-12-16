@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useListBackHref } from "@/lib/view-memory";
 
@@ -49,7 +49,6 @@ import {
   validateFullName,
   validatePhone,
   validatePositiveAmount,
-  validateRequiredDate,
 } from "@/lib/validation";
 import type {
   AuditLogEntry,
@@ -58,6 +57,7 @@ import type {
   ClientStatus,
   CollectionCallResult,
   MandatoryPayment,
+  PaymentMethod,
   PaymentScheduleItem,
   ProcedureStage,
   User,
@@ -79,6 +79,9 @@ const COLLECTION_CALL_RESULTS: CollectionCallResult[] = [
 ];
 import { useAuth, getAuthErrorMessage } from "@/modules/auth/AuthProvider";
 import { cn } from "@/lib/cn";
+import { PaymentForm, usePaymentSubmission } from "./PaymentForm";
+import { paymentMethods } from "@/lib/format";
+import { ClientTimeline } from "@/modules/workspace/ClientTimeline";
 
 type ClientCardTab = "overview" | "payments" | "documents" | "journal";
 
@@ -253,11 +256,6 @@ function remainingAmount(item: PaymentScheduleItem): number {
 function mandatoryRemaining(item: MandatoryPayment): number {
   const diff = Number(item.planned_amount) - Number(item.paid_amount);
   return diff > 0 ? diff : 0;
-}
-
-function firstUnpaidScheduleId(schedule: PaymentScheduleItem[]): string {
-  const item = schedule.find((row) => remainingAmount(row) > 0);
-  return item?.id ?? "";
 }
 
 function scheduleMonthLabel(
@@ -587,20 +585,9 @@ export default function ClientDetailPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [payingId, setPayingId] = useState<string | null>(null);
+  const { submit: submitPayment, saving: paymentSaving } = usePaymentSubmission();
+  const [paymentRow, setPaymentRow] = useState<PaymentScheduleItem>();
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [paymentForm, setPaymentForm] = useState({
-    payment_schedule_id: "",
-    amount: "",
-    payment_date: todayIsoDate(),
-    comment: "",
-  });
-  const [refundForm, setRefundForm] = useState({
-    payment_schedule_id: "",
-    amount: "",
-    payment_date: todayIsoDate(),
-    comment: "",
-  });
   const [mandatoryPayingId, setMandatoryPayingId] = useState<string | null>(null);
   const [mandatoryPayForm, setMandatoryPayForm] = useState<{
     paymentId: string;
@@ -664,14 +651,17 @@ export default function ClientDetailPage() {
   const [autoTierForm, setAutoTierForm] = useState({ debt_amount: "", contract_date: "" });
   const [autoTierSaving, setAutoTierSaving] = useState(false);
   const [docCollectionPaymentDate, setDocCollectionPaymentDate] = useState("");
+  const [collectionMethod, setCollectionMethod] = useState<PaymentMethod>("unknown");
   const [aligningDates, setAligningDates] = useState(false);
   const [paymentDateEdits, setPaymentDateEdits] = useState<Record<string, string>>({});
   const [paymentAmountEdits, setPaymentAmountEdits] = useState<Record<string, string>>({});
+  const [paymentMethodEdits, setPaymentMethodEdits] = useState<Record<string, PaymentMethod>>({});
   const [savingPaymentDateId, setSavingPaymentDateId] = useState<string | null>(null);
   const [receiptBusy, setReceiptBusy] = useState<{ id: string; action: "download" | "whatsapp" } | null>(
     null,
   );
-  const [deletingClient, setDeletingClient] = useState(false);
+  const [archivingClient, setArchivingClient] = useState(false);
+  const paymentBusy = paymentSaving || Boolean(deletingId || savingPaymentDateId) || refreshing || archivingClient;
   const [activeTab, setActiveTab] = useState<ClientCardTab>("overview");
   useEffect(() => {
     const tab = new URLSearchParams(window.location.search).get("tab");
@@ -788,32 +778,24 @@ export default function ClientDetailPage() {
     }
   }, [user?.role]);
 
+  const clientId = client?.id;
+  const contractDate = client?.contract_date;
+  const debt = isDetail(client) ? Number(client.debt_amount) : 0;
   useEffect(() => {
-    if (!client) return;
-    const today = todayIsoDate();
-    setPaymentForm({
-      payment_schedule_id: "",
-      amount: "",
-      payment_date: today,
-      comment: "",
-    });
-    setRefundForm({
-      payment_schedule_id: "",
-      amount: "",
-      payment_date: today,
-      comment: "",
-    });
-    setDocCollectionPaymentDate(today);
-  }, [client?.id]);
+    if (!clientId) return;
+    setPaymentModalOpen(false);
+    setPaymentRow(undefined);
+    setDocCollectionPaymentDate(todayIsoDate());
+    setCollectionMethod("unknown");
+  }, [clientId]);
 
   useEffect(() => {
-    if (!client) return;
-    const debt = "debt_amount" in client ? Number(client.debt_amount) : 0;
+    if (!clientId || !contractDate) return;
     setAutoTierForm({
       debt_amount: debt >= MIN_DEBT_AMOUNT ? formatAmountInput(debt) : "",
-      contract_date: client.contract_date,
+      contract_date: contractDate,
     });
-  }, [client?.id, client?.contract_date]);
+  }, [clientId, contractDate, debt]);
 
   useEffect(() => {
     if (!client || !isDetail(client)) return;
@@ -822,22 +804,21 @@ export default function ClientDetailPage() {
     );
     setPaymentAmountEdits(
       Object.fromEntries(
-        client.payments.map((payment) => [payment.id, formatAmountInput(payment.amount)]),
+        client.payments.map((payment) => [payment.id, payment.amount]),
       ),
     );
+    setPaymentMethodEdits({});
   }, [client]);
 
+  const openedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!client || !isDetail(client)) {
-      setScheduleOpen(false);
-      return;
-    }
-    const items = client.payment_schedule ?? [];
-    const canEdit = canManageClients(user);
-    // Only when switching clients: auto-open empty schedule for editing.
-    // Do not collapse on refresh after payments or notes.
-    setScheduleOpen(items.length === 0 && canEdit);
-  }, [client?.id, user?.role]);
+    if (!isDetail(client) || !user || openedFor.current === client.id) return;
+    openedFor.current = client.id;
+    setScheduleOpen(
+      new URLSearchParams(window.location.search).get("tab") === "payments" ||
+      (client.payment_schedule.length === 0 && canManageClients(user)),
+    );
+  }, [client, user]);
 
   useEffect(() => {
     if (!client || !isDetail(client)) return;
@@ -856,75 +837,16 @@ export default function ClientDetailPage() {
     return data !== null && "debt_amount" in data;
   }
 
-  function openPaymentModal() {
-    if (!isDetail(client)) return;
-    const today = todayIsoDate();
-    const scheduleId = firstUnpaidScheduleId(client.payment_schedule);
-    const scheduleItem = client.payment_schedule.find((row) => row.id === scheduleId);
-    setPaymentForm({
-      payment_schedule_id: scheduleId,
-      amount: scheduleItem ? String(remainingAmount(scheduleItem)) : "",
-      payment_date: today,
-      comment: "",
-    });
+  function openPaymentModal(row?: PaymentScheduleItem) {
+    if (!isDetail(client) || paymentBusy) return;
+    setPaymentRow(row);
     setPaymentModalOpen(true);
-  }
-
-  function handleMonthSelect(scheduleId: string) {
-    if (!isDetail(client)) return;
-
-    const item = client.payment_schedule.find((row) => row.id === scheduleId);
-    setPaymentForm({
-      ...paymentForm,
-      payment_schedule_id: scheduleId,
-      amount: item ? String(remainingAmount(item)) : "",
-    });
-  }
-
-  function handleRefundMonthSelect(scheduleId: string) {
-    if (!isDetail(client)) return;
-
-    const item = client.payment_schedule.find((row) => row.id === scheduleId);
-    setRefundForm({
-      ...refundForm,
-      payment_schedule_id: scheduleId,
-      amount: item ? String(Number(item.paid_amount)) : "",
-    });
-  }
-
-  async function handleRefund(event: React.FormEvent) {
-    event.preventDefault();
-    if (!client) return;
-
-    const amountError = validatePositiveAmount(refundForm.amount, { label: "Сумма возврата" });
-    const dateError = validateRequiredDate(refundForm.payment_date);
-    if (amountError || dateError) {
-      showToast(amountError || dateError || "Проверьте данные формы", "error");
-      return;
-    }
-
-    await paymentsApi.create({
-      client_id: client.id,
-      payment_schedule_id: refundForm.payment_schedule_id,
-      amount: refundForm.amount,
-      payment_date: refundForm.payment_date,
-      comment: refundForm.comment || "Возврат",
-      is_refund: true,
-    });
-
-    setRefundForm({
-      payment_schedule_id: "",
-      amount: "",
-      payment_date: todayIsoDate(),
-      comment: "",
-    });
-    refreshClient();
   }
 
   async function handleDeletePayment(paymentId: string) {
     if (
       !window.confirm(
-        "Отменить этот платёж? Запись будет удалена, график платежей пересчитается.",
+        "Отменить операцию? График пересчитается, запись останется в журнале.",
       )
     ) {
       return;
@@ -993,6 +915,7 @@ export default function ClientDetailPage() {
       await paymentsApi.update(paymentId, {
         payment_date: paymentDate,
         amount: amount.toFixed(2),
+        payment_method: paymentMethodEdits[paymentId],
       });
       await refreshClient();
       showToast("Платёж обновлён");
@@ -1033,20 +956,16 @@ export default function ClientDetailPage() {
     }
   }
 
-  async function handleDeleteClient() {
+  async function handleArchiveClient() {
     if (!client) return;
     if (
       !window.confirm(
-        `Удалить клиента «${client.full_name}» и все связанные данные без возможности восстановления?`,
+        `Архивировать клиента «${client.full_name}»? Карточка исчезнет из активного списка. Все финансовые операции сохранятся в отчётах.`,
       )
     ) {
       return;
     }
-    if (!window.confirm("Подтвердите окончательное удаление.")) {
-      return;
-    }
-
-    setDeletingClient(true);
+    setArchivingClient(true);
     try {
       await clientsApi.delete(client.id);
       router.push("/clients");
@@ -1054,11 +973,11 @@ export default function ClientDetailPage() {
       showToast(
         error instanceof ApiRequestError
           ? error.message
-          : "Не удалось удалить клиента",
+          : "Не удалось архивировать клиента",
         "error",
       );
     } finally {
-      setDeletingClient(false);
+      setArchivingClient(false);
     }
   }
 
@@ -1081,76 +1000,6 @@ export default function ClientDetailPage() {
       );
     } finally {
       setCommissionSaving(false);
-    }
-  }
-
-  async function handlePayment(event: React.FormEvent) {
-    event.preventDefault();
-    if (!client) return;
-
-    const amountError = validatePositiveAmount(paymentForm.amount, { label: "Сумма платежа" });
-    const dateError = validateRequiredDate(paymentForm.payment_date);
-    if (amountError || dateError) {
-      showToast(amountError || dateError || "Проверьте данные формы", "error");
-      return;
-    }
-
-    await paymentsApi.create({
-      client_id: client.id,
-      payment_schedule_id: paymentForm.payment_schedule_id || null,
-      amount: paymentForm.amount,
-      payment_date: paymentForm.payment_date,
-      comment: paymentForm.comment || null,
-    });
-
-    const paidFirstMonth =
-      isDetail(client) &&
-      paymentForm.payment_schedule_id &&
-      client.payment_schedule.find((item) => item.id === paymentForm.payment_schedule_id)
-        ?.month_number === 1;
-
-    setPaymentForm({
-      payment_schedule_id: "",
-      amount: "",
-      payment_date: todayIsoDate(),
-      comment: "",
-    });
-    await refreshClient();
-    setPaymentModalOpen(false);
-    if (
-      paidFirstMonth &&
-      isDetail(client) &&
-      !client.manager_first_commission_collected
-    ) {
-      showToast(`Отметьте менеджерские ${managerCommissionLabel(client)}, если менеджер уже забрал`, "info");
-    }
-  }
-
-  async function handleQuickPay(item: PaymentScheduleItem) {
-    if (!client) return;
-
-    const amount = remainingAmount(item);
-    if (amount <= 0) return;
-
-    setPayingId(item.id);
-    try {
-      await paymentsApi.create({
-        client_id: client.id,
-        payment_schedule_id: item.id,
-        amount: amount.toFixed(2),
-        payment_date: todayIsoDate(),
-        comment: `Оплата за ${item.month_number} месяц`,
-      });
-      await refreshClient();
-      if (
-        item.month_number === 1 &&
-        isDetail(client) &&
-        !client.manager_first_commission_collected
-      ) {
-        showToast(`Отметьте менеджерские ${managerCommissionLabel(client)}, если менеджер уже забрал`, "info");
-      }
-    } finally {
-      setPayingId(null);
     }
   }
 
@@ -2022,6 +1871,7 @@ export default function ClientDetailPage() {
       await documentCollectionApi.recordPayment(
         client.id,
         docCollectionPaymentDate || todayIsoDate(),
+        collectionMethod,
       );
       await refreshClient();
       showToast("Оплата сбора документов зафиксирована");
@@ -2408,61 +2258,6 @@ export default function ClientDetailPage() {
       ? formatScheduleMismatchMessage(effectiveScheduleContract, draftPlannedTotal)
       : "";
 
-  function renderPaymentFormContent() {
-    return (
-      <form onSubmit={handlePayment} className="grid gap-2 md:grid-cols-2">
-        <FormField label="Месяц графика">
-          <Select
-            value={paymentForm.payment_schedule_id}
-            onChange={(e) => handleMonthSelect(e.target.value)}
-          >
-            <option value="">Старейший неоплаченный месяц</option>
-            {schedule.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.month_number} — {formatDate(item.due_date)} (
-                {formatMoney(item.planned_amount)}, остаток {formatMoney(remainingAmount(item))})
-              </option>
-            ))}
-          </Select>
-        </FormField>
-        <FormField label="Дата поступления в кассу">
-          <Input
-            type="date"
-            value={paymentForm.payment_date}
-            onChange={(e) => setPaymentForm({ ...paymentForm, payment_date: e.target.value })}
-            required
-          />
-          <p className="mt-1 text-xs text-muted">
-            Дата поступления в кассу — месяц дохода в отчёте. Месяц графика — за какой платёж
-            закрывается строка (можно выбрать просроченный месяц).
-          </p>
-        </FormField>
-        <FormField label="Сумма">
-          <Input
-            inputMode="decimal"
-            placeholder="Сумма"
-            value={paymentForm.amount}
-            onChange={(e) =>
-              setPaymentForm({ ...paymentForm, amount: filterDecimalInput(e.target.value) })
-            }
-            required
-          />
-        </FormField>
-        <Input
-          placeholder="Комментарий"
-          value={paymentForm.comment}
-          onChange={(e) => setPaymentForm({ ...paymentForm, comment: e.target.value })}
-        />
-        <div className="flex flex-wrap gap-2 md:col-span-2">
-          <Button type="submit">Сохранить платёж</Button>
-          <Button type="button" variant="secondary" onClick={() => setPaymentModalOpen(false)}>
-            Отмена
-          </Button>
-        </div>
-      </form>
-    );
-  }
-
   const showMobilePayCta =
     effectiveTab === "payments" && canRecordSchedulePayment && isBankruptcy && Boolean(detail);
 
@@ -2506,7 +2301,7 @@ export default function ClientDetailPage() {
               </Button>
             ) : null}
             {canRecordSchedulePayment && isBankruptcy ? (
-              <Button type="button" className="hidden lg:inline-flex" onClick={openPaymentModal}>
+              <Button type="button" disabled={paymentBusy} className="hidden lg:inline-flex" onClick={() => openPaymentModal()}>
                 Зафиксировать платёж
               </Button>
             ) : null}
@@ -2546,11 +2341,10 @@ export default function ClientDetailPage() {
                 )}
                 {isOwner && (
                   <ActionMenuItem
-                    tone="danger"
-                    disabled={deletingClient}
-                    onClick={handleDeleteClient}
+                    disabled={paymentBusy}
+                    onClick={handleArchiveClient}
                   >
-                    {deletingClient ? "Удаление..." : "Удалить клиента"}
+                    {archivingClient ? "Архивация..." : "Архивировать"}
                   </ActionMenuItem>
                 )}
               </ActionMenu>
@@ -2558,6 +2352,8 @@ export default function ClientDetailPage() {
           </div>
         }
       />
+
+      <ClientTimeline key={client.id} clientId={client.id} />
 
       {clientTabs.length > 1 ? (
         <div className="flex flex-wrap gap-2">
@@ -3056,6 +2852,11 @@ export default function ClientDetailPage() {
                   onChange={(e) => setDocCollectionPaymentDate(e.target.value)}
                   required
                 />
+              </FormField>
+              <FormField label="Способ оплаты">
+                <Select value={collectionMethod} onChange={e => setCollectionMethod(e.target.value as PaymentMethod)}>
+                  {Object.entries(paymentMethods).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+                </Select>
               </FormField>
               <Button disabled={docCollectionSaving} onClick={handleRecordDocumentCollection}>
                 {docCollectionSaving
@@ -3825,10 +3626,10 @@ export default function ClientDetailPage() {
                                       type="button"
                                       variant="secondary"
                                       size="sm"
-                                      disabled={payingId === item.id}
-                                      onClick={() => handleQuickPay(item)}
+                                      disabled={paymentBusy}
+                                      onClick={() => openPaymentModal(item)}
                                     >
-                                      {payingId === item.id ? "…" : "Оплатить"}
+                                      Оплатить
                                     </Button>
                                   ) : canRecordSchedulePayment ? (
                                     <span className="text-[11px] text-muted">
@@ -4128,12 +3929,10 @@ export default function ClientDetailPage() {
                           type="button"
                           size="sm"
                           className="flex-1"
-                          disabled={payingId === item.id}
-                          onClick={() => handleQuickPay(item)}
+                          disabled={paymentBusy}
+                          onClick={() => openPaymentModal(item)}
                         >
-                          {payingId === item.id
-                            ? "Сохранение..."
-                            : `Оплатить · ${formatMoney(rest)}`}
+                          Оплатить · {formatMoney(rest)}
                         </Button>
                       ) : canRecordSchedulePayment && !markedForDelete ? (
                         <p className="mt-2 text-center text-xs font-medium text-status-success-text">
@@ -4233,57 +4032,11 @@ export default function ClientDetailPage() {
             <>
               <CollapsibleCard
                 title="Оформить возврат"
-                description="Редкая операция — раскройте, если нужно уменьшить оплаченную сумму по месяцу графика"
+                description="Выберите исходный платёж. Возврат восстановит долг по оплаченным месяцам, начиная с последнего."
                 defaultOpen={false}
               >
-                <form onSubmit={handleRefund} className="grid gap-2 md:grid-cols-2">
-                  <FormField label="Месяц графика">
-                    <Select
-                      value={refundForm.payment_schedule_id}
-                      onChange={(e) => handleRefundMonthSelect(e.target.value)}
-                      required
-                    >
-                      <option value="">Выберите месяц</option>
-                      {schedule
-                        .filter((item) => Number(item.paid_amount) > 0)
-                        .map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.month_number} — {formatDate(item.due_date)} (оплачено{" "}
-                            {formatMoney(item.paid_amount)})
-                          </option>
-                        ))}
-                    </Select>
-                  </FormField>
-                  <FormField label="Дата возврата">
-                    <Input
-                      type="date"
-                      value={refundForm.payment_date}
-                      onChange={(e) =>
-                        setRefundForm({ ...refundForm, payment_date: e.target.value })
-                      }
-                      required
-                    />
-                  </FormField>
-                  <FormField label="Сумма возврата">
-                    <Input
-                      inputMode="decimal"
-                      placeholder="Сумма возврата"
-                      value={refundForm.amount}
-                      onChange={(e) =>
-                        setRefundForm({ ...refundForm, amount: filterDecimalInput(e.target.value) })
-                      }
-                      required
-                    />
-                  </FormField>
-                  <Input
-                    placeholder="Причина возврата"
-                    value={refundForm.comment}
-                    onChange={(e) => setRefundForm({ ...refundForm, comment: e.target.value })}
-                  />
-                  <Button type="submit" variant="danger" className="md:col-span-2">
-                    Оформить возврат
-                  </Button>
-                </form>
+                <PaymentForm key={detail.id} client={detail} refund disabled={paymentBusy}
+                  onSave={(data) => submitPayment(data, refreshClient)} />
               </CollapsibleCard>
             </>
           )}
@@ -4304,7 +4057,7 @@ export default function ClientDetailPage() {
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={aligningDates}
+                    disabled={aligningDates || paymentBusy}
                     onClick={handleAlignPaymentDates}
                   >
                     {aligningDates ? "Перестройка..." : "Перестроить от даты договора"}
@@ -4329,15 +4082,21 @@ export default function ClientDetailPage() {
                           {formatMoney(payment.amount)}
                         </p>
                         {payment.is_refund && <Badge tone="danger">Возврат</Badge>}
+                        <span className="text-xs text-muted">№{payment.id.slice(0, 8)}</span>
                       </div>
                       <p className="text-sm text-muted">
                         {payment.comment ? payment.comment : "Без комментария"}
                       </p>
                       <p className="text-xs text-muted">
-                        Касса: {formatDate(payment.payment_date)}
-                        {" · "}
-                        График:{" "}
-                        {scheduleMonthLabel(schedule, payment.payment_schedule_id) ?? "—"}
+                        Касса: {formatDate(payment.payment_date)} · {paymentMethods[payment.payment_method]}
+                        {payment.refund_of_payment_id && ` · к платежу №${payment.refund_of_payment_id.slice(0, 8)}`}
+                        {payment.is_refund && !payment.refund_of_payment_id && " · исходный платёж не указан"}
+                        {" · График: "}
+                        {payment.allocations?.length
+                          ? payment.allocations.map((part) =>
+                              `${scheduleMonthLabel(schedule, part.payment_schedule_id) ?? "—"}: ${formatMoney(part.amount)}`,
+                            ).join("; ")
+                          : scheduleMonthLabel(schedule, payment.payment_schedule_id) ?? "—"}
                       </p>
                       {isOwner && !payment.is_refund ? (
                         <div className="mt-2 flex flex-wrap gap-2">
@@ -4367,20 +4126,31 @@ export default function ClientDetailPage() {
                       ) : null}
                     </div>
                     {isOwner && (
-                      <div className="history-item-actions">
+                      <fieldset className="history-item-actions" disabled={paymentBusy}>
                         <FormField label="Сумма, ₽">
-                          <AmountInput
+                          <Input
+                            inputMode="decimal"
                             className="w-full max-w-none lg:w-[130px]"
-                            value={
-                              paymentAmountEdits[payment.id] ?? formatAmountInput(payment.amount)
-                            }
-                            onValueChange={(amount) =>
+                            value={paymentAmountEdits[payment.id] ?? payment.amount}
+                            onChange={(e) =>
                               setPaymentAmountEdits((current) => ({
                                 ...current,
-                                [payment.id]: amount,
+                                [payment.id]: filterDecimalInput(e.target.value),
                               }))
                             }
                           />
+                        </FormField>
+                        <FormField label="Способ">
+                          <Select
+                            value={paymentMethodEdits[payment.id] ?? payment.payment_method}
+                            onChange={(e) => setPaymentMethodEdits((current) => ({
+                              ...current, [payment.id]: e.target.value as PaymentMethod,
+                            }))}
+                          >
+                            {Object.entries(paymentMethods).map(([value, label]) => (
+                              <option key={value} value={value}>{label}</option>
+                            ))}
+                          </Select>
                         </FormField>
                         <FormField label="Дата кассы">
                           <Input
@@ -4404,9 +4174,8 @@ export default function ClientDetailPage() {
                               savingPaymentDateId === payment.id ||
                               ((paymentDateEdits[payment.id] ?? payment.payment_date) ===
                                 payment.payment_date &&
-                                (paymentAmountEdits[payment.id] ??
-                                  formatAmountInput(payment.amount)) ===
-                                  formatAmountInput(payment.amount))
+                                (paymentMethodEdits[payment.id] ?? payment.payment_method) === payment.payment_method &&
+                                (paymentAmountEdits[payment.id] ?? payment.amount) === payment.amount)
                             }
                             onClick={() => handleUpdatePayment(payment.id)}
                           >
@@ -4419,10 +4188,10 @@ export default function ClientDetailPage() {
                             disabled={deletingId === payment.id}
                             onClick={() => handleDeletePayment(payment.id)}
                           >
-                            {deletingId === payment.id ? "Удаление..." : "Удалить"}
+                            {deletingId === payment.id ? "Отмена..." : "Отменить"}
                           </Button>
                         </div>
-                      </div>
+                      </fieldset>
                     )}
                   </div>
                 ))}
@@ -4499,7 +4268,7 @@ export default function ClientDetailPage() {
 
       {showMobilePayCta ? (
         <div className="mobile-pay-cta">
-          <Button type="button" className="w-full" onClick={openPaymentModal}>
+          <Button type="button" className="w-full" disabled={paymentBusy} onClick={() => openPaymentModal()}>
             Внести платёж
           </Button>
         </div>
@@ -4507,11 +4276,26 @@ export default function ClientDetailPage() {
 
       <Modal
         open={paymentModalOpen}
-        onClose={() => setPaymentModalOpen(false)}
+        onClose={() => { if (!paymentSaving) setPaymentModalOpen(false); }}
         title="Зафиксировать платёж"
         description="Выберите месяц графика (за какой платёж по рассрочке) и дату поступления денег в кассу. При опоздании месяцы будут разными — это нормально."
       >
-        {renderPaymentFormContent()}
+        {paymentModalOpen && detail && (
+          <PaymentForm
+            client={detail}
+            initialRow={paymentRow}
+            disabled={paymentBusy}
+            onCancel={() => setPaymentModalOpen(false)}
+            onSave={(data) => submitPayment(data, async () => {
+              setPaymentModalOpen(false);
+              if (!detail.manager_first_commission_collected &&
+                schedule.some((row) => row.id === data.payment_schedule_id && row.month_number === 1)) {
+                showToast(`Отметьте менеджерские ${managerCommissionLabel(detail)}, если менеджер уже забрал`, "info");
+              }
+              await refreshClient();
+            })}
+          />
+        )}
       </Modal>
 
       <Modal

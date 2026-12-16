@@ -42,6 +42,8 @@ class PaymentSchedule(Base, UUIDPrimaryKeyMixin):
     )
     last_call_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     promised_pay_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    promised_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    promise_paid_baseline: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     promised_notified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -53,3 +55,13 @@ class PaymentSchedule(Base, UUIDPrimaryKeyMixin):
         back_populates="payment_schedule",
         order_by="CollectionEvent.created_at.desc()",
     )
+
+    @property
+    def pending_promise_date(self) -> date | None:
+        """Оплаты до договорённости не засчитываем в обещанную сумму."""
+        if not self.promised_pay_date or self.paid_amount >= self.planned_amount:
+            return None
+        if self.promised_amount is not None and self.promise_paid_baseline is not None:
+            if self.paid_amount - self.promise_paid_baseline >= self.promised_amount:
+                return None
+        return self.promised_pay_date

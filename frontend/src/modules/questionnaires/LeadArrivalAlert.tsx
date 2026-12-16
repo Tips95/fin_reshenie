@@ -1,17 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { Button, Modal } from "@/components/ui";
 import { AcceptLeadForm } from "@/modules/questionnaires/AcceptLeadForm";
-import { questionnairesApi } from "@/lib/api-client";
+import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { formatRemaining, remainingMs } from "@/lib/lead-clock";
 import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
-import type { QuestionnaireBrief } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { LeadRefreshError, notifyLeadChange, useLeadPool } from "./useLeadPool";
 
-const POLL_MS = 10_000;
 const SNOOZE_MS = 45_000;
 
 function ding() {
@@ -33,7 +32,7 @@ function ding() {
 export function LeadArrivalAlert() {
   const router = useRouter();
   const { user } = useAuth();
-  const [pending, setPending] = useState<QuestionnaireBrief[]>([]);
+  const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [hiddenUntil, setHiddenUntil] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -41,47 +40,19 @@ export function LeadArrivalAlert() {
   const role = user?.role;
   const watches = role === "manager" || role === "head_manager" || role === "owner";
 
-  const refresh = useCallback(async () => {
-    if (!watches || !user) return;
-    try {
-      const rows = await questionnairesApi.pool();
-      const mine = rows.filter(
-        (row) =>
-          row.pool_intake &&
-          row.assigned_manager_id === user.id &&
-          !row.pool_accepted_at &&
-          row.lead_status !== "converted" &&
-          row.lead_status !== "unqualified",
-      );
-      setPending(mine);
-    } catch {
-      /* окно лида не должно ломать страницу */
-    }
-  }, [user, watches]);
-
-  useEffect(() => {
-    if (!watches) return;
-    void refresh();
-    const poll = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, POLL_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(poll);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [refresh, watches]);
+  const pool = useLeadPool(watches);
+  const pending = (pool.data ?? []).filter(
+    (row) => row.pool_intake && row.assigned_manager_id === user?.id && !row.pool_accepted_at,
+  );
 
   useEffect(() => {
     if (pending.length === 0) return;
+    setNow(Date.now());
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(tick);
   }, [pending.length]);
 
-  const current = [...pending].sort((left, right) => {
+  const current = pending.sort((left, right) => {
     const leftAt = left.pool_accept_deadline ? new Date(left.pool_accept_deadline).getTime() : Number.MAX_SAFE_INTEGER;
     const rightAt = right.pool_accept_deadline ? new Date(right.pool_accept_deadline).getTime() : Number.MAX_SAFE_INTEGER;
     return leftAt - rightAt;
@@ -119,10 +90,13 @@ export function LeadArrivalAlert() {
       onClose={() => setHiddenUntil(Date.now() + SNOOZE_MS)}
     >
       <p className="text-base font-semibold text-foreground">{current.full_name}</p>
+      <LeadRefreshError query={pool} />
+      {error?.id === current.id ? <p className="alert-danger">{error.message}</p> : null}
+      {current.lead_source ? <p className="text-xs text-muted">Источник: {current.lead_source}</p> : null}
       <p className="mt-1 text-sm">
         {tel ? (
           <a href={tel} className="text-brand-700 hover:underline">
-            {formatPhoneDisplay(current.phone)}
+            Позвонить · {formatPhoneDisplay(current.phone)}
           </a>
         ) : (
           formatPhoneDisplay(current.phone)
@@ -141,16 +115,20 @@ export function LeadArrivalAlert() {
           busy={busy}
           onSubmit={(payload) => {
             setBusy(true);
+            setError(null);
             void (async () => {
               try {
                 await questionnairesApi.acceptPool(current.id, payload);
                 seen.current.delete(current.id);
                 setHiddenUntil(Date.now() + 1000);
-              } catch {
-                /* лид уже могли передать */
+              } catch (reason) {
+                setError({
+                  id: current.id,
+                  message: reason instanceof ApiRequestError ? reason.message : "Не удалось записать звонок",
+                });
               } finally {
                 setBusy(false);
-                await refresh();
+                notifyLeadChange();
               }
             })();
           }}

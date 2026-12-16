@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { Badge, Button, Card, EmptyState, FormField, Input, LoadingState, PageHeader, Pagination, PhoneInput, SectionTitle, Select, StatCard, Toast } from "@/components/ui";
 import { ApiRequestError, clientsApi, exportsApi, getDuplicateClientId, questionnairesApi, usersApi } from "@/lib/api-client";
+import { ClientArchive, FinancialReview } from "@/modules/clients/ClientArchive";
 import {
   buildClientListQuery,
   clientDetailHref,
@@ -628,6 +629,10 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
         }
         action={
           <div className="flex flex-wrap gap-2">
+            {user?.role === "owner" && !isCollectionView && <FinancialReview />}
+            {user?.role === "owner" && (
+              <ClientArchive onRestore={() => setReloadKey(key => key + 1)} />
+            )}
             <Button variant="secondary" onClick={handleExport} disabled={exporting}>
               {exporting ? "Выгрузка..." : "Excel"}
             </Button>

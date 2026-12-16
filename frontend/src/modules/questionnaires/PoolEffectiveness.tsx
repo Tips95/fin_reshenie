@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
+import { Button, LoadingState } from "@/components/ui";
 import { questionnairesApi } from "@/lib/api-client";
-import type { PoolManagerStat } from "@/lib/types";
+import { LeadEffectivenessReport } from "./LeadEffectivenessReport";
+import { LeadRefreshError, useLeadQuery } from "./useLeadPool";
 
 function formatAvg(value: number | null): string {
   if (value == null) return "—";
@@ -13,34 +15,34 @@ function formatAvg(value: number | null): string {
 }
 
 export function PoolEffectiveness() {
-  const [rows, setRows] = useState<PoolManagerStat[] | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    async function load() {
-      try {
-        const stats = await questionnairesApi.poolStats();
-        if (alive) setRows(stats);
-      } catch {
-        if (alive) setRows([]);
-      }
-    }
-    void load();
-    const poll = window.setInterval(() => void load(), 30000);
-    return () => {
-      alive = false;
-      window.clearInterval(poll);
-    };
-  }, []);
-
-  if (rows === null) return null;
+  const [report, setReport] = useState(false);
   return (
-    <section className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4">
-      <h2 className="text-sm font-semibold text-foreground">Эффективность менеджеров</h2>
+    <section className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">
+          {report ? "Эффективность лидов" : "Эффективность менеджеров"}
+        </h2>
+        <Button size="sm" type="button" variant="secondary" onClick={() => setReport(!report)}>
+          {report ? "К сводке раздачи" : "Отчёт по периодам и источникам"}
+        </Button>
+      </div>
+      {report ? <LeadEffectivenessReport /> : <ManagerSummary />}
+    </section>
+  );
+}
+
+function ManagerSummary() {
+  const query = useLeadQuery(questionnairesApi.poolStats, 30_000);
+  const rows = query.data;
+  return (
+    <>
       <p className="mt-0.5 text-xs text-muted">
-        В офисе — лид переведён на сбор. Договор — клиент уже на банкротстве.
+        В офисе — подтверждена явка при переводе на сбор. Договор — клиент уже на банкротстве.
       </p>
-      {rows.length === 0 ? (
+      <LeadRefreshError query={query} />
+      {!rows ? (
+        query.error ? null : <LoadingState />
+      ) : rows.length === 0 ? (
         <p className="mt-3 text-sm text-muted">Менеджеров в раздаче пока нет.</p>
       ) : (
         <div className="mt-3 overflow-x-auto">
@@ -86,6 +88,6 @@ export function PoolEffectiveness() {
           </table>
         </div>
       )}
-    </section>
+    </>
   );
 }

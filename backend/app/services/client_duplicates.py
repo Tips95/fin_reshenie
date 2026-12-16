@@ -17,6 +17,11 @@ STAGE_LABELS = {
 
 def duplicate_client_payload(client: Client) -> dict[str, str]:
     """Структурированный 409: текст + id для ссылки на карточку."""
+    if getattr(client, "archived_at", None) is not None:
+        return {
+            "code": "client_archived",
+            "message": "Клиент уже есть в архиве. Для восстановления обратитесь к руководителю.",
+        }
     stage = getattr(client.engagement_stage, "value", str(client.engagement_stage))
     where = STAGE_LABELS.get(stage, stage)
     return {

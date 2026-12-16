@@ -8,13 +8,15 @@ import { Badge, Button, DatePicker, FormField, Input, LoadingState, PageHeader }
 import { ApiRequestError, overduesApi, scheduleApi } from "@/lib/api-client";
 import { cn } from "@/lib/cn";
 import {
+  addDaysIsoDate,
   collectionCallResultLabel,
   formatDate,
   formatMoney,
   formatShortName,
   todayIsoDate,
 } from "@/lib/format";
-import type { CollectionCallResult, OverdueQueueItem } from "@/lib/types";
+import type { CollectionCallResult, OverdueInstallment, OverdueQueueItem } from "@/lib/types";
+import { CollectionEffectiveness } from "./CollectionEffectiveness";
 import { clientDetailHref } from "@/lib/client-list-filters";
 import {
   consumeListRestore,
@@ -32,16 +34,22 @@ const CALL_RESULTS: CollectionCallResult[] = [
   "other",
 ];
 
-type QueueFilter = "all" | "no_contact" | "promised" | "due_today";
+type QueueFilter = "all" | "no_contact" | "promised" | "due_today" | "broken";
+const AGE_GROUPS = ["1–7", "8–15", "16–30", "31–60", "61+"];
 
-function addDaysIso(days: number): string {
-  const date = new Date();
-  date.setHours(12, 0, 0, 0);
-  date.setDate(date.getDate() + days);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function PromiseLines({ item }: { item: OverdueQueueItem }) {
+  return (
+    <div className="text-xs">
+      {item.installments.map((row) => row.promised_pay_date && (
+        <p key={row.payment_schedule_id} className={row.promise_broken ? "text-status-danger-text" : "text-muted"}>
+          {row.promise_broken ? "Нарушено · звонок" : "Проверить оплату"} {formatDate(row.promised_pay_date)}
+          {row.promised_amount && ` · ${formatMoney(row.promised_amount)}`}
+          {Number(row.promise_received) > 0 && ` · поступило ${formatMoney(row.promise_received!)}`}
+          {item.installments.length > 1 && ` · мес. ${row.month_number}`}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 function daysTone(days: number): "warning" | "danger" {
@@ -52,11 +60,12 @@ function matchesFilter(item: OverdueQueueItem, filter: QueueFilter, today: strin
   if (filter === "all") return true;
   if (filter === "no_contact") return !item.last_call_result && !item.promised_pay_date;
   if (filter === "promised") return Boolean(item.promised_pay_date);
-  return item.promised_pay_date === today;
+  if (filter === "broken") return item.promise_broken;
+  return item.installments.some((row) => row.promised_pay_date === today);
 }
 
 function parseQueueFilter(value: string | null): QueueFilter {
-  if (value === "no_contact" || value === "promised" || value === "due_today" || value === "all") {
+  if (value === "no_contact" || value === "promised" || value === "due_today" || value === "broken" || value === "all") {
     return value;
   }
   return "all";
@@ -78,6 +87,7 @@ export function OverduesQueue() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [promiseDraft, setPromiseDraft] = useState("");
+  const [amountDraft, setAmountDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState<QueueFilter>(() =>
     parseQueueFilter(searchParams.get("filter")),
@@ -86,6 +96,7 @@ export function OverduesQueue() {
   const restoreChecked = useRef(false);
   const [searchReady, setSearchReady] = useState(false);
   const today = todayIsoDate();
+  const age = searchParams.get("age") ?? "";
 
   const openClient = useCallback(
     (clientId: string) => {
@@ -149,34 +160,56 @@ export function OverduesQueue() {
   const visible = useMemo(
     () =>
       items.filter(
-        (item) => matchesFilter(item, filter, today) && matchesQuery(item, query),
+        (item) => (!age || item.age_group === age) && matchesFilter(item, filter, today) && matchesQuery(item, query),
       ),
-    [items, filter, query, today],
+    [items, age, filter, query, today],
   );
 
   const filterCounts = useMemo(() => {
     const counts: Record<QueueFilter, number> = {
-      all: items.length,
+      all: 0,
       no_contact: 0,
       promised: 0,
       due_today: 0,
+      broken: 0,
     };
     for (const item of items) {
+      if ((age && item.age_group !== age) || !matchesQuery(item, query)) continue;
+      counts.all += 1;
       if (!item.last_call_result && !item.promised_pay_date) counts.no_contact += 1;
       if (item.promised_pay_date) counts.promised += 1;
-      if (item.promised_pay_date === today) counts.due_today += 1;
+      if (matchesFilter(item, "due_today", today)) counts.due_today += 1;
+      if (item.promise_broken) counts.broken += 1;
     }
     return counts;
-  }, [items, today]);
+  }, [items, age, query, today]);
+
+  function changeFilters(nextFilter: QueueFilter, nextAge: string) {
+    const params = new URLSearchParams();
+    if (nextFilter !== "all") params.set("filter", nextFilter);
+    if (nextAge) params.set("age", nextAge);
+    setFilter(nextFilter);
+    setActiveId(null);
+    rememberListQuery("/overdues", params.toString());
+    router.replace(params.size ? `/overdues?${params}` : "/overdues");
+  }
+
+  function selectMonth(row: OverdueInstallment) {
+    setActiveId(row.payment_schedule_id);
+    setNoteDraft(row.manager_note ?? "");
+    setPromiseDraft(row.promised_pay_date ?? "");
+    setAmountDraft(row.promised_amount ?? "");
+  }
 
   function openWork(item: OverdueQueueItem) {
-    if (activeId === item.payment_schedule_id) {
+    if (activeItem === item) {
       setActiveId(null);
       return;
     }
-    setActiveId(item.payment_schedule_id);
-    setNoteDraft(item.manager_note ?? "");
-    setPromiseDraft(item.promised_pay_date ?? "");
+    const row = item.installments.find((entry) => filter === "due_today"
+      ? entry.promised_pay_date === today
+      : entry.payment_schedule_id === item.payment_schedule_id);
+    selectMonth(row ?? item.installments[0]);
   }
 
   function closeWork() {
@@ -202,9 +235,26 @@ export function OverduesQueue() {
     }
   }
 
-  function renderWork(item: OverdueQueueItem) {
+  function renderWork(client: OverdueQueueItem) {
+    const item = client.installments.find((row) => row.payment_schedule_id === activeId);
+    if (!item) return null;
+    const promiseData = {
+      promised_pay_date: promiseDraft,
+      promised_amount: amountDraft.trim().replace(",", ".") || null,
+    };
     return (
       <div className="space-y-3 border-t border-border bg-surface-muted/60 p-2.5">
+        <div className="flex flex-wrap gap-1">
+          {client.installments.map((row) => (
+            <Button key={row.payment_schedule_id} size="sm" variant={row === item ? "primary" : "secondary"}
+              disabled={saving} onClick={() => selectMonth(row)}>
+              Мес. {row.month_number} · {formatMoney(row.remainder)}
+            </Button>
+          ))}
+        </div>
+        <p className="text-xs text-muted">
+          Оплачено {formatMoney(item.paid_amount)} из {formatMoney(item.planned_amount)}
+        </p>
         <div>
           <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
             Результат звонка
@@ -214,16 +264,14 @@ export function OverduesQueue() {
               <Button
                 key={result}
                 size="sm"
-                variant={item.last_call_result === result ? "primary" : "secondary"}
-                disabled={saving}
+                variant={client.last_call_result === result ? "primary" : "secondary"}
+                disabled={saving || (result === "promised" && !promiseDraft)}
                 onClick={() =>
                   void submitCollection(
                     item.payment_schedule_id,
                     {
                       call_result: result,
-                      ...(result === "promised" && promiseDraft
-                        ? { promised_pay_date: promiseDraft }
-                        : {}),
+                      ...(result === "promised" ? promiseData : {}),
                     },
                     { keepOpen: true },
                   )
@@ -242,27 +290,21 @@ export function OverduesQueue() {
           <div className="flex flex-wrap gap-1.5">
             {[
               { label: "Сегодня", value: today },
-              { label: "Завтра", value: addDaysIso(1) },
-              { label: "+3 дня", value: addDaysIso(3) },
+              { label: "Завтра", value: addDaysIsoDate(1) },
+              { label: "+3 дня", value: addDaysIsoDate(3) },
             ].map((chip) => (
               <Button
                 key={chip.label}
                 size="sm"
                 variant={promiseDraft === chip.value ? "primary" : "secondary"}
                 disabled={saving}
-                onClick={() => {
-                  setPromiseDraft(chip.value);
-                  void submitCollection(item.payment_schedule_id, {
-                    call_result: "promised",
-                    promised_pay_date: chip.value,
-                  });
-                }}
+                onClick={() => setPromiseDraft(chip.value)}
               >
                 {chip.label}
               </Button>
             ))}
           </div>
-          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="mt-2 flex flex-col gap-2">
             <div className="min-w-0 flex-1">
               <FormField label="Своя дата">
                 <DatePicker
@@ -272,6 +314,10 @@ export function OverduesQueue() {
                 />
               </FormField>
             </div>
+            <FormField label="Сумма обещания, ₽">
+              <Input inputMode="decimal" placeholder="Не указана" value={amountDraft}
+                onChange={(event) => setAmountDraft(event.target.value)} />
+            </FormField>
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
@@ -279,11 +325,11 @@ export function OverduesQueue() {
                 onClick={() =>
                   void submitCollection(item.payment_schedule_id, {
                     call_result: "promised",
-                    promised_pay_date: promiseDraft,
+                    ...promiseData,
                   })
                 }
               >
-                Сохранить дату
+                Сохранить обещание
               </Button>
               {item.promised_pay_date ? (
                 <Button
@@ -296,7 +342,7 @@ export function OverduesQueue() {
                     })
                   }
                 >
-                  Сбросить
+                  Снять
                 </Button>
               ) : null}
             </div>
@@ -348,12 +394,13 @@ export function OverduesQueue() {
     );
   }
 
-  const activeItem = items.find((item) => item.payment_schedule_id === activeId) ?? null;
+  const activeItem = visible.find((item) => item.installments.some((row) => row.payment_schedule_id === activeId)) ?? null;
 
   if (loading) return <LoadingState text="Загрузка просрочек..." />;
 
   const filters: Array<{ id: QueueFilter; label: string }> = [
     { id: "all", label: "Все" },
+    { id: "broken", label: "Обещание нарушено" },
     { id: "due_today", label: "Обещал сегодня" },
     { id: "promised", label: "С обещанием" },
     { id: "no_contact", label: "Без контакта" },
@@ -375,9 +422,10 @@ export function OverduesQueue() {
         }
       />
 
+      <CollectionEffectiveness />
       {error ? <p className="alert-danger">{error}</p> : null}
       {items.length === 0 ? (
-        <p className="alert-success">Просроченных платежей нет.</p>
+        !error && <p className="alert-success">Просроченных платежей нет.</p>
       ) : (
         <>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -389,12 +437,7 @@ export function OverduesQueue() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      setFilter(item.id);
-                      const nextQuery = item.id === "all" ? "" : `filter=${item.id}`;
-                      rememberListQuery("/overdues", nextQuery);
-                      router.replace(nextQuery ? `/overdues?${nextQuery}` : "/overdues");
-                    }}
+                    onClick={() => changeFilters(item.id, age)}
                     className={cn(
                       "interactive rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
                       active
@@ -416,6 +459,15 @@ export function OverduesQueue() {
             />
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-muted">Дней просрочки</span>
+            {["", ...AGE_GROUPS].map((group) => (
+              <Button size="sm" key={group} variant={age === group ? "primary" : "secondary"}
+                onClick={() => changeFilters(filter, group)}>
+                {group || "Все"}
+              </Button>
+            ))}
+          </div>
           {visible.length === 0 ? (
             <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm text-muted">
               По фильтру ничего нет.
@@ -439,21 +491,12 @@ export function OverduesQueue() {
                   </thead>
                   <tbody>
                     {visible.map((item) => {
-                      const open = activeId === item.payment_schedule_id;
-                      const promisedToday = item.promised_pay_date === today;
+                      const open = activeItem === item;
+                      const promisedToday = matchesFilter(item, "due_today", today);
                       const note = item.manager_note?.trim() ?? "";
                       const contact = item.last_call_result
                         ? collectionCallResultLabel(item.last_call_result)
                         : "";
-                      const contactLine =
-                        [
-                          contact,
-                          item.promised_pay_date
-                            ? `обещал ${formatDate(item.promised_pay_date)}`
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "—";
                       return (
                           <tr
                             key={item.payment_schedule_id}
@@ -473,17 +516,19 @@ export function OverduesQueue() {
                                 {item.phone}
                               </a>
                             </td>
-                            <td className="tabular-nums text-muted">{item.month_number}</td>
+                            <td className="tabular-nums text-muted">{item.installments.map((row) => row.month_number).join(", ")}</td>
                             <td className="whitespace-nowrap text-right font-medium tabular-nums text-status-danger-text">
                               {formatMoney(item.overdue_amount)}
+                              {Number(item.paid_amount) > 0 && (
+                                <p className="text-xs font-normal text-muted">Внесено {formatMoney(item.paid_amount)}</p>
+                              )}
                             </td>
                             <td>
                               <Badge tone={daysTone(item.overdue_days)}>{item.overdue_days} дн.</Badge>
                             </td>
                             <td className="max-w-[220px]">
-                              <span className="block truncate" title={contactLine}>
-                                {contactLine}
-                              </span>
+                              {contact || (!item.promised_pay_date ? "—" : null)}
+                              <PromiseLines item={item} />
                             </td>
                             <td className="max-w-[180px]">
                               <span className="block truncate text-muted" title={note || undefined}>
@@ -539,8 +584,8 @@ export function OverduesQueue() {
 
               <div className="mobile-only space-y-1.5">
                 {visible.map((item) => {
-                  const open = activeId === item.payment_schedule_id;
-                  const promisedToday = item.promised_pay_date === today;
+                  const open = activeItem === item;
+                  const promisedToday = matchesFilter(item, "due_today", today);
                   return (
                     <article
                       key={item.payment_schedule_id}
@@ -558,9 +603,12 @@ export function OverduesQueue() {
                             {formatShortName(item.full_name)}
                           </button>
                           <p className="truncate text-xs text-muted">
-                            {item.phone} · мес. {item.month_number} · {formatMoney(item.overdue_amount)} ·{" "}
-                            {item.overdue_days} дн.
+                            {item.phone} · долг {formatMoney(item.overdue_amount)}
                           </p>
+                          {Number(item.paid_amount) > 0 && (
+                            <p className="text-xs text-muted">Внесено {formatMoney(item.paid_amount)}</p>
+                          )}
+                          <PromiseLines item={item} />
                         </div>
                         <Badge tone={daysTone(item.overdue_days)}>{item.overdue_days} дн.</Badge>
                       </div>

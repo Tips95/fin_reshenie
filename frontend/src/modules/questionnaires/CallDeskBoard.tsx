@@ -6,13 +6,14 @@ import { useRouter } from "next/navigation";
 
 import { Button, EmptyState, FormField, Input, LoadingState, Modal, PageHeader, PhoneInput, Toast } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
-import { addDaysIsoDate, formatDate, formatDateTime, formatMoney, todayIsoDate } from "@/lib/format";
-import { formatAcceptDelay, formatRemaining, remainingMs } from "@/lib/lead-clock";
+import { addDaysIsoDate, formatDate, formatMoney, todayIsoDate } from "@/lib/format";
 import { PHONE_PREFIX, formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
 import { validateFullName, validatePhone } from "@/lib/validation";
 import { canAssignLeads } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
+import { LeadPoolQueue } from "./LeadPoolQueue";
+import { LeadRefreshError, notifyLeadChange } from "./useLeadPool";
 import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
 import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/LeadActionModal";
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
@@ -44,7 +45,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   {
     id: "pay",
     label: "Выплаты",
-    hint: "Новый лид: 500 ₽ когда стал клиентом и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ и 5% с гражданского",
+    hint: "Новый лид: 500 ₽ за явку при переводе на сбор и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ и 5% с гражданского",
   },
 ];
 
@@ -103,129 +104,7 @@ function isMine(item: QuestionnaireBrief, userId: string | undefined, mode: "ope
   return item.created_by_id === userId || item.followup_by_id === userId;
 }
 
-function PoolWatch() {
-  const [rows, setRows] = useState<QuestionnaireBrief[]>([]);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    let alive = true;
-    async function load() {
-      try {
-        const items = await questionnairesApi.pool();
-        if (!alive) return;
-        setRows(
-          items
-            .filter((item) => item.lead_status !== "converted" && item.lead_status !== "unqualified")
-            .sort((left, right) => {
-              const leftOpen = left.pool_accepted_at ? 1 : 0;
-              const rightOpen = right.pool_accepted_at ? 1 : 0;
-              if (leftOpen !== rightOpen) return leftOpen - rightOpen;
-              const leftAt = left.pool_accept_deadline
-                ? new Date(left.pool_accept_deadline).getTime()
-                : new Date(left.created_at).getTime();
-              const rightAt = right.pool_accept_deadline
-                ? new Date(right.pool_accept_deadline).getTime()
-                : new Date(right.created_at).getTime();
-              return leftAt - rightAt;
-            }),
-        );
-      } catch {
-        if (alive) setRows([]);
-      }
-    }
-    void load();
-    const poll = window.setInterval(() => void load(), 10000);
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    const onChange = () => void load();
-    window.addEventListener("pool-leads-changed", onChange);
-    return () => {
-      alive = false;
-      window.clearInterval(poll);
-      window.clearInterval(tick);
-      window.removeEventListener("pool-leads-changed", onChange);
-    };
-  }, []);
-
-  return (
-    <section className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4">
-      <h2 className="text-sm font-semibold text-foreground">Раздача</h2>
-      <p className="mt-0.5 text-xs text-muted">
-        У менеджера 20 минут, чтобы принять лид. Если не принял — лид уходит следующему.
-      </p>
-      {rows.length === 0 ? (
-        <p className="mt-3 text-sm text-muted">Сейчас в раздаче никого нет.</p>
-      ) : (
-        <div className="mt-3 overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Клиент</th>
-                <th>Телефон</th>
-                <th>Менеджер</th>
-                <th>Отдан</th>
-                <th>20 минут</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((item) => {
-                const taken = formatAcceptDelay(item.pool_assigned_at, item.pool_accepted_at);
-                const left = remainingMs(item.pool_accept_deadline, now);
-                const tel = phoneToTelHref(item.phone);
-                return (
-                  <tr key={item.id}>
-                    <td data-label="Клиент" className="font-medium text-foreground">
-                      {item.full_name}
-                      {item.notes ? <span className="mt-0.5 block text-[11px] font-normal text-muted">{item.notes}</span> : null}
-                    </td>
-                    <td data-label="Телефон" className="tabular-nums">
-                      {tel ? (
-                        <a href={tel} className="text-brand-700 hover:underline">
-                          {formatPhoneDisplay(item.phone)}
-                        </a>
-                      ) : (
-                        formatPhoneDisplay(item.phone)
-                      )}
-                    </td>
-                    <td data-label="Менеджер">{item.assigned_manager_name || "—"}</td>
-                    <td data-label="Отдан" className="whitespace-nowrap text-muted">
-                      {formatDateTime(item.pool_assigned_at || item.created_at)}
-                      {(item.pool_pass_count ?? 0) > 0 ? (
-                        <span className="mt-0.5 block text-[11px]">передавали {item.pool_pass_count}</span>
-                      ) : null}
-                    </td>
-                    <td
-                      data-label="20 минут"
-                      className={`whitespace-nowrap font-medium tabular-nums ${
-                        !taken && left !== null && left < 5 * 60 * 1000 ? "text-danger" : "text-foreground"
-                      }`}
-                    >
-                      {taken ? (
-                        <>
-                          <span className="block">{taken}</span>
-                          {item.contact_comment ? (
-                            <span className="mt-0.5 block whitespace-normal text-[11px] font-normal text-muted">
-                              {item.contact_comment}
-                            </span>
-                          ) : item.contact_outcome === "no_answer" ? (
-                            <span className="mt-0.5 block text-[11px] font-normal text-muted">Не дозвонился</span>
-                          ) : null}
-                        </>
-                      ) : item.pool_accept_deadline ? (
-                        formatRemaining(item.pool_accept_deadline, now)
-                      ) : (
-                        "у руководителя"
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
+const EMPTY_INTAKE = { full_name: "", phone: PHONE_PREFIX, note: "", lead_source: "" };
 
 function sortByCreated(rows: QuestionnaireBrief[]): QuestionnaireBrief[] {
   return [...rows].sort((left, right) => right.created_at.localeCompare(left.created_at));
@@ -243,6 +122,8 @@ export function CallDeskBoard({
   const [items, setItems] = useState<QuestionnaireBrief[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<TabId>("dozhim");
   const [tabReady, setTabReady] = useState(false);
@@ -252,7 +133,7 @@ export function CallDeskBoard({
     null,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [intake, setIntake] = useState({ full_name: "", phone: PHONE_PREFIX, note: "" });
+  const [intake, setIntake] = useState(EMPTY_INTAKE);
   const [intakeError, setIntakeError] = useState<string | null>(null);
   const [intakeBusy, setIntakeBusy] = useState(false);
 
@@ -261,30 +142,37 @@ export function CallDeskBoard({
   }
 
   useEffect(() => {
+    let alive = true;
     const handle = window.setTimeout(() => {
       void (async () => {
         setLoading(true);
         try {
-          setItems(
-            await questionnairesApi.list({
-              search: search.trim().length >= 2 ? search.trim() : undefined,
-            }),
-          );
+          const next = await questionnairesApi.list({
+            search: search.trim().length >= 2 ? search.trim() : undefined,
+          });
+          if (!alive) return;
+          setItems(next);
           setError(null);
           try {
-            setPayouts(await questionnairesApi.payouts());
+            const payments = await questionnairesApi.payouts();
+            if (!alive) return;
+            setPayouts(payments);
+            setUpdatedAt(new Date().toISOString());
           } catch {
-            setPayouts(null);
+            if (alive) setError("Не удалось обновить выплаты");
           }
         } catch (err) {
-          setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить очередь");
+          if (alive) setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить очередь");
         } finally {
-          setLoading(false);
+          if (alive) setLoading(false);
         }
       })();
     }, search.trim().length >= 2 ? 250 : 0);
-    return () => window.clearTimeout(handle);
-  }, [search, reloadToken]);
+    return () => {
+      alive = false;
+      window.clearTimeout(handle);
+    };
+  }, [search, reloadToken, retry]);
 
   const today = todayIsoDate();
   const tomorrow = addDaysIsoDate(1);
@@ -364,7 +252,7 @@ export function CallDeskBoard({
         subtitle={
           mode === "owner"
             ? "Очереди колл-центра: дожим, неявки и подтверждение визита."
-            : "Новый человек: телефон, фамилия и имя, короткая заметка — система сама отдаёт лид менеджеру. 500 ₽, когда его перевели на сбор, и ещё 1 000 ₽ с договора. Старый дожим по кнопке менеджера: 3 000 ₽ с банкротства и 5% с гражданского."
+            : "Новый лид: 500 ₽ при подтверждённой явке и переводе на сбор, 1 000 ₽ с договора. За дистанционное оформление без визита 500 ₽ не начисляются."
         }
         action={
           mode === "owner" ? undefined : (
@@ -394,14 +282,15 @@ export function CallDeskBoard({
                 const created = await questionnairesApi.createPool({
                   full_name: intake.full_name.trim().replace(/\s+/g, " "),
                   phone: intake.phone.trim(),
+                  lead_source: intake.lead_source.trim() || null,
                   note,
                 });
-                setIntake({ full_name: "", phone: PHONE_PREFIX, note: "" });
-                window.dispatchEvent(new Event("pool-leads-changed"));
+                setIntake(EMPTY_INTAKE);
+                notifyLeadChange();
                 setToast({
                   message: created.assigned_manager_name
                     ? `Лид у ${created.assigned_manager_name}`
-                    : "Лид отдан в раздачу",
+                    : created.pool_needs_attention ? "Лид сохранён. Нужен ответственный" : "Лид отдан в раздачу",
                   tone: "success",
                 });
               } catch (err) {
@@ -414,9 +303,9 @@ export function CallDeskBoard({
         >
           <h2 className="text-sm font-semibold text-foreground">Новый лид</h2>
           <p className="mt-0.5 text-xs text-muted">
-            Фамилия и имя, телефон и коротко, откуда человек. Менеджера выбирает система.
+            Менеджера выбирает система. У него 20 минут на первый звонок.
           </p>
-          <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_180px_1.4fr_auto] sm:items-end">
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_170px_1fr_1.3fr_auto]">
             <FormField label="Фамилия и имя">
               <Input
                 value={intake.full_name}
@@ -430,10 +319,19 @@ export function CallDeskBoard({
                 onValueChange={(phone) => setIntake((row) => ({ ...row, phone }))}
               />
             </FormField>
+            <FormField label="Источник">
+              <Input
+                value={intake.lead_source}
+                maxLength={100}
+                placeholder="Например, сайт"
+                onChange={(event) => setIntake((row) => ({ ...row, lead_source: event.target.value }))}
+              />
+            </FormField>
             <FormField label="Коротко">
               <Input
                 value={intake.note}
-                placeholder="Откуда и что сказал"
+                maxLength={2000}
+                placeholder="Суть обращения"
                 onChange={(event) => setIntake((row) => ({ ...row, note: event.target.value }))}
               />
             </FormField>
@@ -445,7 +343,12 @@ export function CallDeskBoard({
         </form>
       ) : null}
 
-      {mode === "operator" ? <PoolWatch /> : null}
+      {mode === "operator" ? (
+        <section className="min-w-0 space-y-2">
+          <h2 className="text-sm font-semibold text-foreground">Раздача</h2>
+          <LeadPoolQueue />
+        </section>
+      ) : null}
       {mode === "operator" ? <PoolEffectiveness /> : null}
 
       <section className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4">
@@ -504,7 +407,7 @@ export function CallDeskBoard({
 
       <p className="text-sm text-muted">{activeTab.hint}</p>
 
-      {error ? <p className="alert-danger">{error}</p> : null}
+      <LeadRefreshError query={{ error, updatedAt, refresh: () => setRetry((value) => value + 1) }} />
 
       {openId ? (
         <LeadQuickModal
@@ -519,7 +422,7 @@ export function CallDeskBoard({
 
       {loading ? (
         <LoadingState text="Загрузка очереди..." />
-      ) : tab === "pay" ? (
+      ) : error && (tab === "pay" ? !payouts : !activeRows.length) ? null : tab === "pay" ? (
         <PayoutPanel payouts={payouts} mode={mode} />
       ) : activeRows.length === 0 ? (
         <EmptyState>
@@ -678,7 +581,7 @@ function PayoutPanel({
         <p className="text-base font-semibold tabular-nums text-foreground">{formatMoney(payouts.total_amount)}</p>
       </div>
       <p className="mt-1 text-xs text-muted">
-        Новый лид: 500 ₽ на сборе и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ с банкротства. Гражданское — 5%.
+        Новый лид: 500 ₽ за явку при переводе на сбор и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ с банкротства. Гражданское — 5%.
       </p>
       <ul className="mt-3 divide-y divide-border">
         {payouts.items.map((item, index) => (
@@ -690,7 +593,7 @@ function PayoutPanel({
                 {item.kind === "civil"
                   ? "гражданское"
                   : item.kind === "pool_client"
-                    ? "стал клиентом"
+                    ? "явка в офис"
                     : item.kind === "pool_contract"
                       ? "договор"
                       : item.ready

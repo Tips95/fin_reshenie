@@ -23,6 +23,8 @@ import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/L
 import { LeadComments } from "@/modules/questionnaires/LeadComments";
 import { LeadOverview } from "@/modules/questionnaires/LeadOverview";
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
+import { LeadVisitModal } from "@/modules/questionnaires/LeadVisitModal";
+import { notifyLeadChange } from "@/modules/questionnaires/useLeadPool";
 import { LeadSectionNav, useActiveLeadSection } from "@/modules/questionnaires/LeadSectionNav";
 import { QuestionnaireForm } from "@/modules/questionnaires/QuestionnaireForm";
 import {
@@ -34,7 +36,7 @@ import {
   UnsavedChangesGuard,
   questionnaireFormSnapshot,
 } from "@/modules/questionnaires/UnsavedChangesGuard";
-import type { LeadManagerOption, Questionnaire } from "@/lib/types";
+import type { LeadManagerOption, Questionnaire, VisitKind } from "@/lib/types";
 
 export default function QuestionnaireDetailPage() {
   const params = useParams<{ id: string }>();
@@ -50,6 +52,7 @@ export default function QuestionnaireDetailPage() {
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [creatingClient, setCreatingClient] = useState(false);
+  const [choosingVisit, setChoosingVisit] = useState(false);
   const [markingShowed, setMarkingShowed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -159,7 +162,12 @@ export default function QuestionnaireDetailPage() {
     }
   }
 
-  async function handleCreateClient() {
+  async function handleCreateClient(visitKind?: VisitKind) {
+    if (item?.pool_intake && !visitKind) {
+      setChoosingVisit(true);
+      return;
+    }
+    setChoosingVisit(false);
     if (dirty) {
       try {
         await saveQuestionnaire();
@@ -169,7 +177,8 @@ export default function QuestionnaireDetailPage() {
     }
     setCreatingClient(true);
     try {
-      const updated = await questionnairesApi.createClient(params.id);
+      const updated = await questionnairesApi.createClient(params.id, visitKind ? { visit_kind: visitKind } : undefined);
+      if (updated.pool_intake) notifyLeadChange();
       setItem(updated);
       const nextForm = questionnaireToForm(updated);
       setForm(nextForm);
@@ -295,6 +304,14 @@ export default function QuestionnaireDetailPage() {
         title="Сохранить анкету перед выходом?"
         description="Есть несохранённые изменения. Если уйдёте сейчас — они пропадут."
       />
+      {choosingVisit ? (
+        <LeadVisitModal
+          lead={item}
+          busy={creatingClient || saving}
+          onClose={() => setChoosingVisit(false)}
+          onChoose={(kind) => void handleCreateClient(kind)}
+        />
+      ) : null}
       <DeleteLeadModal
         open={deleteOpen}
         deleting={deleting}
@@ -345,7 +362,7 @@ export default function QuestionnaireDetailPage() {
         deleting={deleting}
         creatingClient={creatingClient || saving}
         canOpenClient={canOpenClientCards(user)}
-        canCreateClient={!isCallOperator(user)}
+        canCreateClient={!isCallOperator(user) && !item.civil_case_id && item.lead_status !== "unqualified"}
         onCallAnswered={() => setPanelForm("answered")}
         onCallNoAnswer={() => setPanelForm("no_answer")}
         onBookAppointment={() => setPanelForm("appointment")}

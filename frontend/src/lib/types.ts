@@ -70,6 +70,13 @@ export interface AuditLogEntry {
   entity_label?: string | null;
 }
 
+export interface LeadSchedule {
+  days: number[];
+  start: string;
+  end: string;
+  away_until: string | null;
+}
+
 export interface User {
   id: string;
   organization_id: string;
@@ -83,6 +90,7 @@ export interface User {
   is_active: boolean;
   is_agent_curator?: boolean;
   in_lead_rotation?: boolean;
+  lead_schedule?: LeadSchedule | null;
   telegram?: string | null;
   created_at?: string;
 }
@@ -213,6 +221,7 @@ export interface CollectionEvent {
   author_name?: string | null;
   result: CollectionCallResult | null;
   promised_pay_date: string | null;
+  promised_amount?: string | null;
   body: string | null;
   created_at: string;
 }
@@ -233,7 +242,21 @@ export interface PaymentScheduleItem {
   last_call_result?: CollectionCallResult | null;
   last_call_at?: string | null;
   promised_pay_date?: string | null;
+  promised_amount?: string | null;
   collection_events?: CollectionEvent[];
+}
+
+export interface OverdueInstallment {
+  payment_schedule_id: string;
+  month_number: number;
+  planned_amount: string;
+  paid_amount: string;
+  remainder: string;
+  manager_note: string | null;
+  promised_pay_date: string | null;
+  promised_amount: string | null;
+  promise_received: string | null;
+  promise_broken: boolean;
 }
 
 export interface OverdueQueueItem {
@@ -243,6 +266,11 @@ export interface OverdueQueueItem {
   status: ClientStatus;
   overdue_amount: string;
   overdue_days: number;
+  age_group: string;
+  paid_amount: string;
+  installments: OverdueInstallment[];
+  promise_broken: boolean;
+  promised_amount: string | null;
   oldest_due_date: string;
   payment_schedule_id: string;
   month_number: number;
@@ -258,8 +286,43 @@ export interface OverdueQueueResponse {
   total_overdue_amount: string;
 }
 
+export interface CollectionMetrics {
+  opening_debt: string;
+  recovered_amount: string;
+  recovery_percent: string | null;
+  added_debt: string;
+  closing_debt: string;
+  debt_change: string;
+}
+
+export interface CollectionReport {
+  start: string;
+  end: string;
+  totals: CollectionMetrics | null;
+  by_manager: (CollectionMetrics & { manager_id: string | null; manager_name: string | null })[];
+  excluded_clients: number;
+}
+
+export type PaymentMethod = "cash" | "transfer" | "bank" | "unknown";
+
+export interface PaymentCreate {
+  operation_id: string;
+  client_id: string;
+  payment_schedule_id: string | null;
+  amount: string;
+  payment_date: string;
+  payment_method: PaymentMethod;
+  comment: string | null;
+  is_refund?: boolean;
+  refund_of_payment_id?: string;
+}
+
 export interface Payment {
   id: string;
+  operation_id: string | null;
+  refund_of_payment_id: string | null;
+  payment_method: PaymentMethod;
+  allocations: { payment_schedule_id: string; amount: string }[];
   client_id: string;
   payment_schedule_id: string | null;
   amount: string;
@@ -306,6 +369,7 @@ export interface DocumentCollection {
   notary_fee: string;
   manager_commission: string;
   status: DocumentCollectionStatus;
+  payment_method: PaymentMethod;
   paid_date: string | null;
 }
 
@@ -361,14 +425,45 @@ export interface CashDayLine {
   kind_label: string;
   title: string;
   amount: string;
+  payment_method: "cash" | "transfer" | "bank" | "unknown";
+  period_month: string | null;
   comment: string | null;
   client_id: string | null;
   civil_case_id: string | null;
 }
 
-export interface CashDayReport {
-  day: string;
+export interface CashDaySnapshot {
   lines: CashDayLine[];
+  expenses: CashDayLine[];
+  opening_balance: string;
+  expense_total: string;
+  closing_balance: string;
+  by_method: Record<CashDayLine["payment_method"], string>;
+}
+
+export interface CashDayVersion {
+  version: number;
+  system_total: string | null;
+  counted_amount: string;
+  difference: string | null;
+  checked_by: string | null;
+  checked_by_name: string | null;
+  checked_at: string;
+  note: string | null;
+  reason: string | null;
+  snapshot: CashDaySnapshot | null;
+}
+
+export interface CashDayReport extends CashDaySnapshot {
+  day: string;
+  token: string;
+  versions: CashDayVersion[];
+  changes: {
+    before: CashDayLine | null;
+    after: CashDayLine | null;
+    changed_by_name: string | null;
+    changed_at: string | null;
+  }[];
   system_total: string;
   counted_amount: string | null;
   difference: string | null;
@@ -401,6 +496,7 @@ export interface CollectorPromisedTodayItem {
   phone: string;
   overdue_amount: string;
   promised_pay_date: string;
+  promised_amount: string | null;
   payment_schedule_id: string;
   manager_note: string | null;
 }
@@ -782,6 +878,11 @@ export interface QuestionnaireBrief {
   id: string;
   organization_id: string;
   client_id: string | null;
+  civil_case_id: string | null;
+  lead_source: string | null;
+  pool_needs_attention: boolean;
+  visit_kind: VisitKind | null;
+  next_call_time: string | null;
   full_name: string;
   phone: string;
   registration_region: string | null;
@@ -817,6 +918,43 @@ export interface QuestionnaireBrief {
   source_agent_id?: string | null;
   source_agent_name?: string | null;
   pd_consent_at?: string | null;
+}
+
+export type PoolLeadAccept =
+  | { outcome: "answered"; comment: string }
+  | { outcome: "no_answer"; comment: string | null; next_call_at: string; next_call_time: string };
+
+export type VisitKind = "office" | "remote";
+
+export interface LeadReportMetrics {
+  leads: number;
+  assignments: number;
+  accepted_in_time: number;
+  missed_calls: number;
+  appointments: number;
+  collections: number;
+  lost: number;
+  attempted: number;
+  attempted_within_20m: number;
+  answered: number;
+  visits: number;
+  contracts: number;
+  first_payments: number;
+  net_revenue: string;
+  contract_conversion_pct: number | null;
+  payment_conversion_pct: number | null;
+  avg_first_call_minutes: number | null;
+}
+
+export interface LeadReport {
+  date_from: string;
+  date_to: string;
+  source: string | null;
+  available_sources: string[];
+  loss_reasons: Record<string, number>;
+  totals: LeadReportMetrics;
+  by_manager: (LeadReportMetrics & { manager_id: string | null; manager_name: string })[];
+  by_source: (LeadReportMetrics & { source: string | null })[];
 }
 
 export interface PoolManagerStat {
@@ -1101,6 +1239,7 @@ export interface CivilCaseDocument {
 
 export interface CivilCasePayment {
   id: string;
+  payment_method: PaymentMethod;
   amount: string;
   payment_date: string;
   comment: string | null;

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, TypeDecorator, false, true
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, TypeDecorator, false, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
@@ -48,6 +48,7 @@ class User(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     in_lead_rotation: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=true(), nullable=False
     )
+    lead_schedule: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     # Поля удалённого менеджера (role=agent); у штатных сотрудников пустые.
     curator_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),

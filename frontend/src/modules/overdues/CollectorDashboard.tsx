@@ -227,7 +227,7 @@ export function CollectorDashboard() {
           description="Дата обещанной оплаты наступила"
           dot="danger"
           action={
-            <Link href="/overdues" className={LINK}>
+            <Link href="/overdues?filter=due_today" className={LINK}>
               Очередь
             </Link>
           }
@@ -257,6 +257,7 @@ export function CollectorDashboard() {
                       {item.phone}
                     </a>
                     {" · "}обещал {formatDate(item.promised_pay_date)}
+                    {item.promised_amount && ` · ${formatMoney(item.promised_amount)}`}
                   </p>
                   {item.manager_note?.trim() ? (
                     <p className="mt-1 line-clamp-2 text-xs text-foreground">{item.manager_note}</p>

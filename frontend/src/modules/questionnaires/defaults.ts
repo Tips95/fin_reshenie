@@ -20,6 +20,11 @@ export const DEFAULT_REGION = "Чеченская Республика";
 /** Поля воронки (статус, звонки, закрепление) живут в LeadPanel, а не в анкете. */
 type LeadFieldKey =
   | "lead_status"
+  | "civil_case_id"
+  | "lead_source"
+  | "pool_needs_attention"
+  | "visit_kind"
+  | "next_call_time"
   | "unqualified_reason"
   | "next_call_at"
   | "last_call_at"

@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -30,6 +31,7 @@ from app.services.civil_cases import (
     update_civil_case,
 )
 from app.services.dashboard import get_civil_income_stats
+from app.services.cash_day import cash_day_report
 
 
 @pytest.fixture()
@@ -351,12 +353,17 @@ class TestCivilCases:
                 subject="Жалоба в администрацию",
             ),
         )
-        case = add_payment(
-            db,
-            manager,
-            case.id,
-            CivilCasePaymentCreate(amount=Decimal("7000.00"), payment_date=date(2026, 8, 5)),
+        payload = CivilCasePaymentCreate(
+            amount=Decimal("7000.00"), payment_date=date(2026, 8, 5),
+            operation_id=uuid4(), payment_method="bank",
         )
+        case = add_payment(db, manager, case.id, payload)
+        case = add_payment(db, manager, case.id, payload)
+        assert len(case.payments) == 1
+        assert cash_day_report(db, manager, payload.payment_date).by_method["bank"] == payload.amount
+        with pytest.raises(HTTPException) as exc:
+            add_payment(db, manager, case.id, payload.model_copy(update={"payment_method": "cash"}))
+        assert exc.value.status_code == 409
         with pytest.raises(HTTPException) as exc:
             add_payment(
                 db,

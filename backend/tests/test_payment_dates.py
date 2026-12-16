@@ -4,8 +4,11 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+from fastapi import HTTPException
+
 from app.services.payment_dates import realign_client_legacy_finances
-from app.services.payment_sync import sync_client_payment_schedules
+from app.services.payment_sync import PaymentLedger, sync_client_payment_schedules
 from app.services.schedule_rebuild import rebuild_schedule_dates_from_contract
 
 
@@ -42,7 +45,7 @@ class TestScheduleRebuild:
 
 
 class TestPaymentSyncMonthMatch:
-    def test_applies_unlinked_payment_to_oldest_unpaid_month(self, monkeypatch):
+    def test_validates_legacy_allocation_oldest_first_without_rewriting_history(self):
         schedules = [
             SimpleNamespace(
                 id=SCHEDULE_FEB,
@@ -66,6 +69,9 @@ class TestPaymentSyncMonthMatch:
             ),
         ]
         payment = SimpleNamespace(
+            id=PAYMENT_ID,
+            operation_id=None,
+            allocations=[],
             client_id=CLIENT_ID,
             payment_schedule_id=None,
             amount=Decimal("30000.00"),
@@ -73,38 +79,39 @@ class TestPaymentSyncMonthMatch:
             is_refund=False,
             is_deleted=False,
         )
-        plan = SimpleNamespace(id=PLAN_ID, client_id=CLIENT_ID)
+        plan = SimpleNamespace(id=PLAN_ID, client_id=CLIENT_ID, total_amount=Decimal("50000.00"))
 
         db = MagicMock()
-        db.scalar.return_value = plan
-        db.scalars.side_effect = [schedules, [payment]]
-
-        sync_client_payment_schedules(db, CLIENT_ID)
-
-        assert schedules[0].paid_amount == Decimal("20000.00")
-        assert schedules[1].paid_amount == Decimal("10000.00")
+        db.scalars.side_effect = [[plan], schedules, [payment]] * 2
+        with pytest.raises(HTTPException) as exc:
+            sync_client_payment_schedules(db, CLIENT_ID)
+        assert exc.value.status_code == 409
+        assert all(row.paid_amount == 0 for row in schedules)
+        schedules[0].paid_amount = Decimal("20000.00")
+        schedules[1].paid_amount = Decimal("10000.00")
+        ledger = PaymentLedger(db, CLIENT_ID)
+        assert ledger.parts[PAYMENT_ID] == {SCHEDULE_FEB: Decimal(20000), SCHEDULE_MAR: Decimal(10000)}
+        db.commit.assert_not_called()
 
 
 class TestRealignClientLegacyFinances:
-    def test_runs_rebuild_sync_and_align(self, monkeypatch):
+    def test_only_unambiguous_old_payments_are_linked(self, monkeypatch):
         client = make_client()
         monkeypatch.setattr(
             "app.services.payment_dates.rebuild_schedule_dates_from_contract",
             lambda *_args, **_kwargs: 2,
         )
-        monkeypatch.setattr(
-            "app.services.payment_dates.sync_client_payment_schedules",
-            lambda *_args, **_kwargs: None,
-        )
-        monkeypatch.setattr(
-            "app.services.payment_dates._align_schedule_payment_dates",
-            lambda *_args, **_kwargs: 3,
-        )
-        monkeypatch.setattr(
-            "app.services.payment_dates._align_mandatory_records",
-            lambda *_args, **_kwargs: 1,
-        )
-
-        result = realign_client_legacy_finances(MagicMock(), client)
-
-        assert result == (2, 3, 1)
+        receipts = {
+            key: SimpleNamespace(id=key, operation_id=None, payment_schedule_id=None,
+                                 is_refund=False, payment_date=date(2024, 4, 5))
+            for key in range(3)
+        }
+        receipts[2].operation_id = uuid.uuid4()
+        ledger = SimpleNamespace(payments=receipts, parts={
+            0: {SCHEDULE_FEB: 100}, 1: {SCHEDULE_FEB: 100, SCHEDULE_MAR: 100}, 2: {SCHEDULE_MAR: 100},
+        })
+        monkeypatch.setattr("app.services.payment_dates.PaymentLedger", lambda *_args: ledger)
+        assert realign_client_legacy_finances(MagicMock(), client) == (2, 1, 0)
+        assert receipts[0].payment_schedule_id == SCHEDULE_FEB
+        assert receipts[1].payment_schedule_id is receipts[2].payment_schedule_id is None
+        assert all(row.payment_date == date(2024, 4, 5) for row in receipts.values())

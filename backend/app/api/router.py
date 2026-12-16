@@ -11,8 +11,10 @@ from app.api import (
     dashboard,
     document_collection,
     exports,
+    finance_plan,
     funnel,
     installment_plans,
+    lead_report,
     mandatory_payments,
     notifications,
     operating_expenses,
@@ -26,6 +28,7 @@ from app.api import (
     questionnaires,
     tasks,
     users,
+    workspace,
 )
 from app.api.deps import forbid_agents
 
@@ -47,6 +50,9 @@ office_router.include_router(audit_logs.router, prefix="/audit-logs", tags=["aud
 office_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
 office_router.include_router(analytics.router, prefix="/analytics", tags=["analytics"])
 office_router.include_router(funnel.router, prefix="/funnel", tags=["funnel"])
+office_router.include_router(finance_plan.router, prefix="/finance-plan", tags=["finance-plan"])
+office_router.include_router(lead_report.router, prefix="/lead-report", tags=["lead-report"])
+office_router.include_router(workspace.router, prefix="/workspace", tags=["workspace"])
 office_router.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
 office_router.include_router(organizations.router, prefix="/organizations", tags=["organizations"])
 office_router.include_router(users.router, prefix="/users", tags=["users"])

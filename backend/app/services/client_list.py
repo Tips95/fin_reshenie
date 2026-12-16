@@ -133,6 +133,7 @@ def _build_clients_stmt(
             select(InstallmentPlan.client_id)
             .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
             .where(
+                InstallmentPlan.is_current(),
                 func.coalesce(PaymentSchedule.deferred_until, PaymentSchedule.due_date) >= start,
                 func.coalesce(PaymentSchedule.deferred_until, PaymentSchedule.due_date) <= end,
             )
@@ -330,7 +331,7 @@ def clients_latest_notes_map(
             PaymentSchedule.month_number,
         )
         .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
-        .where(InstallmentPlan.client_id.in_(client_ids))
+        .where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current())
     ).all()
 
     grouped: dict[UUID, list[tuple[str, date, int]]] = defaultdict(list)

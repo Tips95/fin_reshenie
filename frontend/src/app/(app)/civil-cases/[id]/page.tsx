@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 
 import {
@@ -20,7 +20,8 @@ import {
   Toast,
 } from "@/components/ui";
 import { ApiRequestError, civilCasesApi } from "@/lib/api-client";
-import { civilCaseStageLabel, formatDate, formatDateTime, formatMoney, todayIsoDate } from "@/lib/format";
+import { civilCaseStageLabel, formatDate, formatDateTime, formatMoney, paymentMethods, todayIsoDate } from "@/lib/format";
+import type { PaymentMethod } from "@/lib/types";
 import { canCreateCivilCase, canUploadCivilClientDocuments, canUploadCivilPreparedDocuments, canUseCivilCases, civilExecutorGroups } from "@/lib/organization-features";
 import { PHONE_PREFIX } from "@/lib/phone";
 import {
@@ -166,6 +167,8 @@ export default function CivilCaseDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [movement, setMovement] = useState("");
   const [paymentForm, setPaymentForm] = useState({ amount: "", payment_date: todayIsoDate(), comment: "" });
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("unknown");
+  const paymentAttempts = useRef(new Map<string, string>());
   const [paymentErrors, setPaymentErrors] = useState<Record<string, string>>({});
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
@@ -334,6 +337,7 @@ export default function CivilCaseDetailPage() {
 
   async function handleAddPayment(event: React.FormEvent) {
     event.preventDefault();
+    if (paymentSaving) return;
     const errors = collectErrors({
       amount: validatePositiveAmount(paymentForm.amount, { label: "Сумма" }),
       payment_date: validateRequiredDate(paymentForm.payment_date),
@@ -345,12 +349,19 @@ export default function CivilCaseDetailPage() {
     setPaymentErrors({});
     setPaymentSaving(true);
     try {
-      const updated = await civilCasesApi.addPayment(params.id, {
+      const data = {
         amount: paymentForm.amount.trim(),
         payment_date: paymentForm.payment_date,
+        payment_method: paymentMethod,
         comment: paymentForm.comment.trim() || null,
-      });
+      };
+      const key = JSON.stringify([params.id, data]);
+      const operation_id = paymentAttempts.current.get(key) ?? crypto.randomUUID();
+      paymentAttempts.current.set(key, operation_id);
+      const updated = await civilCasesApi.addPayment(params.id, { ...data, operation_id });
+      paymentAttempts.current.delete(key);
       setItem(updated);
+      setPaymentMethod("unknown");
       setPaymentForm({ amount: "", payment_date: todayIsoDate(), comment: "" });
       setToast({ message: "Оплата внесена", tone: "success" });
     } catch (err) {
@@ -655,7 +666,7 @@ export default function CivilCaseDetailPage() {
         {canManageIntake && Number(item.remaining) > 0 ? (
           <form
             onSubmit={(event) => void handleAddPayment(event)}
-            className="mt-3 grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_auto] md:items-end"
+            className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_1.5fr_auto] md:items-end"
           >
             <FormField label="Сумма" error={paymentErrors.amount}>
               <Input
@@ -674,10 +685,15 @@ export default function CivilCaseDetailPage() {
                 onChange={(event) => setPaymentForm({ ...paymentForm, payment_date: event.target.value })}
               />
             </FormField>
+            <FormField label="Способ оплаты">
+              <Select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}>
+                {Object.entries(paymentMethods).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+              </Select>
+            </FormField>
             <FormField label="Комментарий">
               <Input
                 value={paymentForm.comment}
-                placeholder="Наличные, перевод..."
+                placeholder="Необязательно"
                 onChange={(event) => setPaymentForm({ ...paymentForm, comment: event.target.value })}
               />
             </FormField>
@@ -697,7 +713,7 @@ export default function CivilCaseDetailPage() {
               >
                 <div className="min-w-0">
                   <p className="font-semibold tabular-nums">
-                    {formatMoney(payment.amount)} · {formatDate(payment.payment_date)}
+                    {formatMoney(payment.amount)} · {formatDate(payment.payment_date)} · {paymentMethods[payment.payment_method]}
                   </p>
                   <p className="text-[11px] text-muted">
                     {payment.comment ? `${payment.comment} · ` : ""}

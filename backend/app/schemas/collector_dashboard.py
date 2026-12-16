@@ -33,6 +33,7 @@ class CollectorPromisedTodayItem(BaseModel):
     phone: str
     overdue_amount: Decimal
     promised_pay_date: date
+    promised_amount: Decimal | None = None
     payment_schedule_id: UUID
     manager_note: str | None = None
 

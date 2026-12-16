@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import Date, Enum, ForeignKey, Numeric
+from sqlalchemy import Date, Enum, ForeignKey, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -55,5 +55,6 @@ class DocumentCollection(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         index=True,
     )
     paid_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    payment_method: Mapped[str] = mapped_column(String(16), default="unknown", server_default="unknown")
 
     client: Mapped["Client"] = relationship(back_populates="document_collection")

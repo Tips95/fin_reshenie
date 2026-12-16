@@ -61,7 +61,7 @@ def _resolve_period(month: str | None, today: date) -> tuple[str, date, date, bo
 
 def _visible_clients_stmt(user: User) -> Select:
     stmt = select(Client).where(Client.is_deleted.is_(False))
-    return apply_client_visibility_filter(stmt, user)
+    return apply_client_visibility_filter(stmt, user, include_archived=user.role == UserRole.OWNER)
 
 
 def _schedule_remainder(planned: Decimal, paid: Decimal) -> Decimal:
@@ -265,7 +265,10 @@ def get_dashboard_summary(
             net_profit_this_month=Decimal("0.00"),
         )
 
-    clients = list(db.scalars(_visible_clients_stmt(user)))
+    # Архив влияет на рабочую очередь и прогноз, но не на поступления и выплаты.
+    ledger_clients = list(db.scalars(_visible_clients_stmt(user)))
+    ledger_ids = [client.id for client in ledger_clients]
+    clients = [client for client in ledger_clients if getattr(client, "archived_at", None) is None]
     active_clients = [client for client in clients if client.status == ClientStatus.ACTIVE]
     client_ids = [client.id for client in clients]
     clients_new_this_month = sum(
@@ -341,7 +344,7 @@ def get_dashboard_summary(
         schedule_rows = db.execute(
             select(InstallmentPlan.client_id, PaymentSchedule)
             .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
-            .where(InstallmentPlan.client_id.in_(client_ids))
+            .where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current())
         )
 
         for _client_id, item in schedule_rows:
@@ -366,11 +369,11 @@ def get_dashboard_summary(
     collected_this_month = Decimal("0.00")
     total_collected = Decimal("0.00")
 
-    if client_ids:
+    if ledger_ids:
         payments = list(
             db.scalars(
                 select(Payment).where(
-                    Payment.client_id.in_(client_ids),
+                    Payment.client_id.in_(ledger_ids),
                     Payment.is_deleted.is_(False),
                 )
             )
@@ -382,23 +385,23 @@ def get_dashboard_summary(
             if month_start <= payment.payment_date <= month_end:
                 collected_this_month += signed_amount
 
-    mandatory_paid_total = _to_breakdown(get_mandatory_paid_totals(db, client_ids))
+    mandatory_paid_total = _to_breakdown(get_mandatory_paid_totals(db, ledger_ids))
     mandatory_paid_this_month = _to_breakdown(
         get_mandatory_paid_totals(
             db,
-            client_ids,
+            ledger_ids,
             date_from=month_start,
             date_to=month_end,
         )
     )
 
     document_collection_total = _to_document_collection_breakdown(
-        get_document_collection_paid_totals(db, client_ids)
+        get_document_collection_paid_totals(db, ledger_ids)
     )
     document_collection_this_month = _to_document_collection_breakdown(
         get_document_collection_paid_totals(
             db,
-            client_ids,
+            ledger_ids,
             date_from=month_start,
             date_to=month_end,
         )
@@ -408,7 +411,7 @@ def get_dashboard_summary(
     )
     contracts_signed_this_month = count_contracts_signed_in_period(
         db,
-        client_ids,
+        ledger_ids,
         date_from=month_start,
         date_to=month_end,
     )
@@ -436,18 +439,19 @@ def get_dashboard_summary(
         cash_balance.opening_amount if cash_balance is not None else Decimal("0.00")
     )
 
-    # Касса живёт по факту, а не по бюджету: плановые статьи вычитаются только
-    # после того, как их отметили оплаченными. Разовые траты фиксируются
-    # постфактум, поэтому они сразу считаются потраченными.
-    paid_fixed_expenses = paid_fixed_expenses_total(
+    # Выданное в декабре за ноябрь уменьшает декабрьскую кассу, но ноябрьский план.
+    expenses_paid_this_month = paid_fixed_expenses_total(
         db,
         user.organization_id,
         month_start=month_start,
         month_end=month_end,
+        include_one_time=True,
     )
-    expenses_paid_this_month = paid_fixed_expenses + one_time_expenses_this_month
+    paid_towards_plan = paid_fixed_expenses_total(
+        db, user.organization_id, month_start=month_start, month_end=month_end, by_period=True
+    )
     expenses_remaining_this_month = max(
-        Decimal("0.00"), fixed_monthly_expenses - paid_fixed_expenses
+        Decimal("0.00"), fixed_monthly_expenses - paid_towards_plan
     )
     cash_in_this_month = cash_received_this_month + civil_income.income_this_month
     cash_on_hand = (
@@ -462,7 +466,7 @@ def get_dashboard_summary(
     # Отказники не должны висеть долгом.
     month_contract_client_ids = [
         client.id
-        for client in clients
+        for client in ledger_clients
         if client.status != ClientStatus.CANCELLED
         and client.engagement_stage == EngagementStage.BANKRUPTCY
         and client.contract_date is not None

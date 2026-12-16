@@ -10,6 +10,7 @@ import { civilCaseStageLabel, formatDate, formatMoney } from "@/lib/format";
 import { canCreateCivilCase, canUseCivilCases } from "@/lib/organization-features";
 import type { CivilCaseBrief, CivilCaseStage } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { WorkToday } from "@/modules/workspace/WorkToday";
 
 const STAGES: Array<{ value: "" | CivilCaseStage; label: string }> = [
   { value: "", label: "Все" },
@@ -87,6 +88,7 @@ export default function CivilCasesPage() {
         }
       />
 
+      {user?.role === "executor" && <WorkToday />}
       <div className="flex flex-wrap gap-1.5">
         {STAGES.map((item) => (
           <button

@@ -182,7 +182,7 @@ def collect_reminder_candidates(
     schedule_rows = db.execute(
         select(InstallmentPlan.client_id, PaymentSchedule)
         .join(PaymentSchedule, PaymentSchedule.installment_plan_id == InstallmentPlan.id)
-        .where(InstallmentPlan.client_id.in_(client_ids))
+        .where(InstallmentPlan.client_id.in_(client_ids), InstallmentPlan.is_current())
     ).all()
 
     for client_id, schedule in schedule_rows:

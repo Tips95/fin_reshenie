@@ -142,6 +142,10 @@ class TestExcelExport:
             payments=[
                 PaymentResponse(
                     id=uuid.uuid4(),
+                    operation_id=None,
+                    refund_of_payment_id=None,
+                    payment_method="unknown",
+                    allocations=[],
                     client_id=CLIENT_ID,
                     payment_schedule_id=uuid.uuid4(),
                     amount=Decimal("3000.00"),

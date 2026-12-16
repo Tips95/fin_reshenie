@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -151,12 +151,17 @@ class QuestionnaireUpdate(QuestionnaireBase):
 
 class QuestionnaireCreateClientRequest(BaseModel):
     contract_date: date | None = None
+    visit_kind: Literal["office", "remote"] | None = None
+
+
+CallbackTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
 class QuestionnaireCallCreate(BaseModel):
     outcome: LeadCallOutcome
     comment: str | None = None
     next_call_at: date | None = None
+    next_call_time: CallbackTime | None = None
 
     @field_validator("comment")
     @classmethod
@@ -190,6 +195,12 @@ class PoolLeadCreate(BaseModel):
     phone: str = Field(max_length=32)
     full_name: str = Field(min_length=1, max_length=255)
     note: str = Field(min_length=1, max_length=2000)
+    lead_source: str | None = Field(default=None, max_length=100)
+
+    @field_validator("lead_source")
+    @classmethod
+    def normalize_source(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
 
     @field_validator("full_name", "note")
     @classmethod
@@ -215,6 +226,8 @@ class PoolLeadAccept(BaseModel):
 
     outcome: LeadCallOutcome
     comment: str | None = Field(default=None, max_length=2000)
+    next_call_at: date | None = None
+    next_call_time: CallbackTime | None = None
 
     @model_validator(mode="after")
     def require_agreement(self) -> "PoolLeadAccept":
@@ -381,6 +394,10 @@ class QuestionnaireBrief(BaseModel):
     id: UUID
     organization_id: UUID
     client_id: UUID | None
+    civil_case_id: UUID | None = None
+    lead_source: str | None = Field(default=None, max_length=100)
+    pool_needs_attention: bool = False
+    visit_kind: Literal["office", "remote"] | None = None
     full_name: str
     phone: str
     registration_region: str | None
@@ -393,6 +410,7 @@ class QuestionnaireBrief(BaseModel):
     lead_status: LeadStatus = LeadStatus.NEW
     unqualified_reason: str | None = None
     next_call_at: date | None = None
+    next_call_time: CallbackTime | None = None
     last_call_at: datetime | None = None
     call_attempts: int = 0
     appointment_at: date | None = None

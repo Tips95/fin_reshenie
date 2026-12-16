@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -44,14 +45,47 @@ class CashDayLine(BaseModel):
     kind_label: str
     title: str
     amount: Decimal
+    payment_method: Literal["cash", "transfer", "bank", "unknown"] = "unknown"
+    period_month: date | None = None
     comment: str | None = None
     client_id: UUID | None = None
     civil_case_id: UUID | None = None
 
 
-class CashDayReport(BaseModel):
-    day: date
+class CashDaySnapshot(BaseModel):
     lines: list[CashDayLine]
+    expenses: list[CashDayLine]
+    opening_balance: Decimal
+    expense_total: Decimal
+    closing_balance: Decimal
+    by_method: dict[str, Decimal]
+
+
+class CashDayVersion(BaseModel):
+    version: int
+    system_total: Decimal | None
+    counted_amount: Decimal
+    difference: Decimal | None
+    note: str | None
+    reason: str | None
+    checked_by: UUID | None
+    checked_by_name: str | None
+    checked_at: datetime
+    snapshot: CashDaySnapshot | None
+
+
+class CashDayChange(BaseModel):
+    before: CashDayLine | None
+    after: CashDayLine | None
+    changed_by_name: str | None = None
+    changed_at: datetime | None = None
+
+
+class CashDayReport(CashDaySnapshot):
+    day: date
+    token: str
+    versions: list[CashDayVersion]
+    changes: list[CashDayChange]
     system_total: Decimal
     counted_amount: Decimal | None = None
     difference: Decimal | None = None
@@ -60,7 +94,10 @@ class CashDayReport(BaseModel):
 
 class CashDayCountUpdate(BaseModel):
     day: date
-    counted_amount: Decimal = Field(ge=0, decimal_places=2)
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    action: Literal["close", "recheck"] = "close"
+    reason: str | None = Field(default=None, max_length=2000)
+    counted_amount: Decimal = Field(max_digits=12, decimal_places=2)
     note: str | None = Field(default=None, max_length=2000)
 
 

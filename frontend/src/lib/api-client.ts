@@ -24,6 +24,7 @@ import type {
   ExpensePayment,
   OneTimeExpense,
   Payment,
+  PaymentCreate,
   PaymentScheduleItem,
   PriceList,
   PricingTier,
@@ -31,11 +32,15 @@ import type {
   AuditLogEntry,
   CollectionCallResult,
   Organization,
+  CollectionReport,
   OverdueQueueResponse,
   User,
   CallCenterPayouts,
   Questionnaire,
   QuestionnaireBrief,
+  PoolLeadAccept,
+  VisitKind,
+  LeadReport,
   PoolManagerStat,
   LeadCallOutcome,
   LeadCountsByDay,
@@ -433,6 +438,8 @@ export const notificationsApi = {
 
 export const overduesApi = {
   list: () => apiFetch<OverdueQueueResponse>("/overdues"),
+  effectiveness: (start: string, end: string) =>
+    apiFetch<CollectionReport>(`/overdues/effectiveness?${new URLSearchParams({ start, end })}`),
 };
 
 export const paymentRemindersApi = {
@@ -462,9 +469,31 @@ export const organizationsApi = {
 
 export const pushApi = {
   config: () => apiFetch<{ public_key: string }>("/push/config"),
-  subscribe: (data: { endpoint: string; p256dh: string; auth: string }) =>
+  subscribe: (data: { endpoint: string; p256dh: string; auth: string; device: string; vapid_key: string }) =>
     apiFetch<void>("/push/subscribe", { method: "POST", body: JSON.stringify(data) }),
-  test: () => apiFetch<{ sent: number; errors: string[] }>("/push/test", { method: "POST" }),
+  unsubscribe: (endpoint: string) =>
+    apiFetch<void>("/push/subscribe", { method: "DELETE", body: JSON.stringify({ endpoint }), keepalive: true }),
+  test: (endpoint: string) =>
+    apiFetch<{ sent: number; errors: string[] }>("/push/test", {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
+    }),
+  status: (current: { endpoint?: string; p256dh?: string; auth?: string }) =>
+    apiFetch<{
+      devices: {
+        id: string;
+        name: string;
+        current: boolean;
+        reconnect: boolean;
+        can_refresh: boolean;
+        created_at: string;
+        state: string | null;
+        accepted_at: string | null;
+        opened_at: string | null;
+      }[];
+      errors: { device_id: string; at: string; message: string }[];
+    }>("/push/status", { method: "POST", body: JSON.stringify(current) }),
+  opened: (id: string) => apiFetch<void>(`/push/opened/${encodeURIComponent(id)}`, { method: "POST" }),
 };
 
 export const dashboardApi = {
@@ -493,7 +522,14 @@ export const dashboardApi = {
     }),
   cashDay: (day: string) =>
     apiFetch<CashDayReport>(`/dashboard/cash-day?day=${encodeURIComponent(day)}`),
-  saveCashDay: (data: { day: string; counted_amount: string }) =>
+  saveCashDay: (data: {
+    day: string;
+    token: string;
+    counted_amount: string;
+    note: string | null;
+    action: "close" | "recheck";
+    reason: string | null;
+  }) =>
     apiFetch<CashDayReport>("/dashboard/cash-day", {
       method: "PUT",
       body: JSON.stringify(data),
@@ -619,10 +655,10 @@ export const documentCollectionApi = {
       `/clients/${clientId}/document-collection`,
       { method: "PATCH", body: JSON.stringify(data) },
     ),
-  recordPayment: (clientId: string, paymentDate: string) =>
+  recordPayment: (clientId: string, paymentDate: string, paymentMethod: import("./types").PaymentMethod) =>
     apiFetch<import("./types").DocumentCollection>(
       `/clients/${clientId}/document-collection/record`,
-      { method: "POST", body: JSON.stringify({ payment_date: paymentDate }) },
+      { method: "POST", body: JSON.stringify({ payment_date: paymentDate, payment_method: paymentMethod }) },
     ),
   unrecordPayment: (clientId: string) =>
     apiFetch<import("./types").DocumentCollection>(
@@ -678,7 +714,7 @@ export const questionnairesApi = {
   get: (id: string) => apiFetch<Questionnaire>(`/questionnaires/${id}`),
   logCall: (
     id: string,
-    data: { outcome: LeadCallOutcome; comment?: string | null; next_call_at?: string | null },
+    data: { outcome: LeadCallOutcome; comment?: string | null; next_call_at?: string | null; next_call_time?: string | null },
   ) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/calls`, {
       method: "POST",
@@ -770,17 +806,17 @@ export const questionnairesApi = {
       body: JSON.stringify(data),
     }),
   remove: (id: string) => apiFetch<void>(`/questionnaires/${id}`, { method: "DELETE" }),
-  pool: () => apiFetch<QuestionnaireBrief[]>("/questionnaires/pool"),
+  pool: (activeOnly = false) =>
+    apiFetch<QuestionnaireBrief[]>(`/questionnaires/pool${activeOnly ? "?active_only=true" : ""}`),
   poolStats: () => apiFetch<PoolManagerStat[]>("/questionnaires/pool/stats"),
-  createPool: (data: { phone: string; full_name: string; note: string }) =>
+  leadReport: (params: { date_from: string; date_to: string; source?: string }) =>
+    apiFetch<LeadReport>(`/lead-report?${new URLSearchParams(params)}`),
+  createPool: (data: { phone: string; full_name: string; note: string; lead_source: string | null }) =>
     apiFetch<Questionnaire>("/questionnaires/pool", {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  acceptPool: (
-    id: string,
-    data: { outcome: "answered" | "no_answer"; comment?: string | null },
-  ) =>
+  acceptPool: (id: string, data: PoolLeadAccept) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/accept`, {
       method: "POST",
       body: JSON.stringify(data),
@@ -795,8 +831,11 @@ export const questionnairesApi = {
       method: "POST",
       body: JSON.stringify({ manager_id: managerId }),
     }),
-  deletePool: (id: string) => apiFetch<void>(`/questionnaires/pool/${id}`, { method: "DELETE" }),
-  createClient: (id: string, data?: { contract_date?: string }) =>
+  deletePool: (id: string, reason?: string) =>
+    apiFetch<void>(`/questionnaires/pool/${id}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`, {
+      method: "DELETE",
+    }),
+  createClient: (id: string, data?: { contract_date?: string; visit_kind?: VisitKind }) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/create-client`, {
       method: "POST",
       body: JSON.stringify(data ?? {}),
@@ -816,7 +855,7 @@ export const civilCasesApi = {
   executors: () => apiFetch<CivilCaseExecutorOption[]>("/civil-cases/executors"),
   managers: () => apiFetch<CivilCaseExecutorOption[]>("/civil-cases/managers"),
   get: (id: string) => apiFetch<CivilCase>(`/civil-cases/${id}`),
-  create: (data: Record<string, unknown>) =>
+  create: (data: Record<string, unknown> & { questionnaire_id?: string }) =>
     apiFetch<CivilCase>("/civil-cases", { method: "POST", body: JSON.stringify(data) }),
   update: (id: string, data: Record<string, unknown>) =>
     apiFetch<CivilCase>(`/civil-cases/${id}`, {
@@ -834,7 +873,10 @@ export const civilCasesApi = {
       method: "POST",
       body: JSON.stringify({ body }),
     }),
-  addPayment: (id: string, data: { amount: string; payment_date: string; comment?: string | null }) =>
+  addPayment: (id: string, data: {
+    amount: string; payment_date: string; comment?: string | null;
+    operation_id: string; payment_method: import("./types").PaymentMethod;
+  }) =>
     apiFetch<CivilCase>(`/civil-cases/${id}/payments`, {
       method: "POST",
       body: JSON.stringify(data),
@@ -886,19 +928,23 @@ export const pricingApi = {
     }),
 };
 
+const budgetUrl = (month: string, id?: string) =>
+  `/operating-expenses${id ? `/${id}` : ""}?period_month=${encodeURIComponent(month)}`;
+
 export const expensesApi = {
-  list: () => apiFetch<OperatingExpense[]>("/operating-expenses"),
-  create: (data: Record<string, unknown>) =>
-    apiFetch<OperatingExpense>("/operating-expenses", {
+  list: (month: string) => apiFetch<OperatingExpense[]>(budgetUrl(month)),
+  create: (data: Record<string, unknown>, month: string) =>
+    apiFetch<OperatingExpense>(budgetUrl(month), {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  update: (id: string, data: Record<string, unknown>) =>
-    apiFetch<OperatingExpense>(`/operating-expenses/${id}`, {
+  update: (id: string, data: Record<string, unknown>, month: string) =>
+    apiFetch<OperatingExpense>(budgetUrl(month, id), {
       method: "PATCH",
       body: JSON.stringify(data),
     }),
-  delete: (id: string) => apiFetch<void>(`/operating-expenses/${id}`, { method: "DELETE" }),
+  delete: (id: string, month: string) =>
+    apiFetch<void>(budgetUrl(month, id), { method: "DELETE" }),
   listPayments: (params?: { period_month?: string; expense_group?: string }) => {
     const search = new URLSearchParams();
     if (params?.period_month) search.set("period_month", params.period_month);
@@ -967,6 +1013,7 @@ export const scheduleApi = {
       clear_manager_note?: boolean;
       call_result?: CollectionCallResult | null;
       promised_pay_date?: string | null;
+      promised_amount?: string | null;
       clear_promised_pay_date?: boolean;
     },
   ) =>
@@ -1048,10 +1095,10 @@ export const paymentsApi = {
     const query = clientId ? `?client_id=${clientId}` : "";
     return apiFetch<Payment[]>(`/payments${query}`);
   },
-  create: (data: Record<string, unknown>) =>
+  create: (data: PaymentCreate) =>
     apiFetch<Payment>("/payments", { method: "POST", body: JSON.stringify(data) }),
   delete: (id: string) => apiFetch<void>(`/payments/${id}`, { method: "DELETE" }),
-  update: (id: string, data: { payment_date?: string; amount?: string; comment?: string }) =>
+  update: (id: string, data: Partial<Pick<Payment, "payment_date" | "amount" | "comment" | "payment_method">>) =>
     apiFetch<Payment>(`/payments/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   downloadReceipt: (id: string, fallbackFilename = "receipt.pdf") =>
     downloadFile(`/payments/${id}/receipt`, fallbackFilename),

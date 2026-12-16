@@ -110,7 +110,7 @@ export function LeadPanel({
         </span>
         {item.next_call_at ? (
           <span className="text-xs font-semibold text-status-warning-text">
-            Перезвонить {formatDate(item.next_call_at)}
+            Перезвонить {formatDate(item.next_call_at)} {item.next_call_time && `${item.next_call_time} МСК`}
           </span>
         ) : null}
         {item.appointment_at ? (

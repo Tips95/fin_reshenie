@@ -14,7 +14,7 @@ const TITLES: Record<Exclude<LeadActionKind, null>, string> = {
   answered: "Дозвонились",
   no_answer: "Не дозвонились",
   appointment: "Запись на приём",
-  unqualify: "Некачественный лид",
+  unqualify: "Отказ или потеря лида",
 };
 
 export function LeadActionModal({
@@ -32,6 +32,7 @@ export function LeadActionModal({
 }) {
   const [comment, setComment] = useState("");
   const [nextCallAt, setNextCallAt] = useState(addDaysIsoDate(1));
+  const [nextCallTime, setNextCallTime] = useState("");
   const [appointmentAt, setAppointmentAt] = useState(
     item.appointment_at?.slice(0, 10) || addDaysIsoDate(1),
   );
@@ -43,7 +44,8 @@ export function LeadActionModal({
     if (!kind) return;
     setComment("");
     setReason("");
-    setNextCallAt(addDaysIsoDate(1));
+    setNextCallAt(kind === "no_answer" ? addDaysIsoDate(1) : "");
+    setNextCallTime("");
     setAppointmentAt(item.appointment_at?.slice(0, 10) || addDaysIsoDate(1));
     setAppointmentNote(item.appointment_note || "");
   }, [kind, item.appointment_at, item.appointment_note]);
@@ -60,14 +62,10 @@ export function LeadActionModal({
     }
   }
 
-  function callbackDateForSubmit(): string | null {
-    if (kind === "no_answer") {
-      return nextCallAt || addDaysIsoDate(1);
-    }
-    return nextCallAt || null;
-  }
-
   if (!kind) return null;
+  const callbackValid = nextCallAt
+    ? Date.parse(`${nextCallAt}T${nextCallTime}:00+03:00`) > Date.now()
+    : kind !== "no_answer";
 
   return (
     <Modal open onClose={busy ? () => undefined : onClose} title={TITLES[kind]}>
@@ -90,25 +88,32 @@ export function LeadActionModal({
             <Input
               className={fieldClass}
               type="date"
-              min={kind === "no_answer" ? addDaysIsoDate(1) : todayIsoDate()}
-              value={kind === "answered" && !nextCallAt ? "" : nextCallAt || addDaysIsoDate(1)}
+              min={todayIsoDate()}
+              value={nextCallAt}
               onChange={(event) => setNextCallAt(event.target.value)}
             />
           </FormField>
+          {nextCallAt && (
+            <FormField label="Время перезвона (МСК)" required>
+              <Input type="time" value={nextCallTime} onChange={e => setNextCallTime(e.target.value)} />
+              {nextCallTime && !callbackValid && <p className="type-hint">Выберите время в будущем.</p>}
+            </FormField>
+          )}
           <div className="flex flex-wrap justify-end gap-2 pt-1">
             <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
               Отмена
             </Button>
             <Button
               type="button"
-              disabled={busy}
+              disabled={busy || !callbackValid}
               onClick={() =>
                 void run(
                   () =>
                     questionnairesApi.logCall(item.id, {
                       outcome: kind,
                       comment: comment.trim() || null,
-                      next_call_at: callbackDateForSubmit(),
+                      next_call_at: nextCallAt || null,
+                      next_call_time: nextCallAt ? nextCallTime : null,
                     }),
                   "Не удалось записать звонок",
                 )
@@ -205,7 +210,13 @@ export function LeadActionModal({
 
       {kind === "unqualify" ? (
         <div className="space-y-3">
-          <FormField label="Почему лид некачественный">
+          <div className="flex flex-wrap gap-1">
+            {["Отказ клиента", "Цена", "Выбрал другую компанию", "Не подходит по условиям", "Ошибочный номер"].map(label => (
+              <Button key={label} type="button" size="sm" variant={reason === label ? "primary" : "secondary"}
+                onClick={() => setReason(label)}>{label}</Button>
+            ))}
+          </div>
+          <FormField label="Причина закрытия" required>
             <textarea
               className="interactive min-h-[88px] w-full rounded-lg border border-border bg-surface px-3 py-2.5 text-sm outline-none placeholder:text-muted/80 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/15"
               value={reason}
@@ -229,7 +240,7 @@ export function LeadActionModal({
                 )
               }
             >
-              {busy ? "Сохранение..." : "Отметить некачественным"}
+              {busy ? "Сохранение..." : "Закрыть лид"}
             </Button>
           </div>
         </div>

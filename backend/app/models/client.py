@@ -69,6 +69,8 @@ class Client(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         index=True,
     )
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    # Архив убирает карточку из работы, но не исключает её операции из отчётности.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     manager_first_commission_collected: Mapped[bool] = mapped_column(
         Boolean,
         default=False,

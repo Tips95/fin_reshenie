@@ -10,20 +10,40 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
+    event,
     false,
+    inspect,
+    select,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, declared_attr, mapped_column, query_expression, relationship
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
-from app.models.enums import LeadCallOutcome, LeadStatus
+from app.models.civil_case import CivilCase
+from app.models.client import Client
+from app.models.enums import EngagementStage, LeadCallOutcome, LeadStatus
 
 
 class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "client_questionnaires"
+    __table_args__ = (
+        Index("ix_pool_deadlines", "pool_intake", "pool_accepted_at", "pool_assigned_at"),
+        Index("ix_pool_queue", "organization_id", "pool_intake", "created_at", "id"),
+    )
+
+    @declared_attr
+    def civil_case_id(cls) -> Mapped[uuid.UUID | None]:
+        # Связь хранится только на деле; обратное направление использует уникальный индекс.
+        return column_property(
+            select(CivilCase.id)
+            .where(CivilCase.questionnaire_id == cls.id)
+            .correlate_except(CivilCase)
+            .scalar_subquery()
+        )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("organizations.id", ondelete="RESTRICT"),
@@ -75,6 +95,9 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
     )
     next_call_at: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    next_call_time: Mapped[str | None] = mapped_column(String(5))
+    contact_outcome: Mapped[LeadCallOutcome | None] = query_expression()
+    contact_comment: Mapped[str | None] = query_expression()
     last_call_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     call_attempts: Mapped[int] = mapped_column(
         Integer,
@@ -112,6 +135,12 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     pool_intake: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    lead_source: Mapped[str | None] = mapped_column(String(100))
+    pool_needs_attention: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    pool_round: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    visit_kind: Mapped[str | None] = mapped_column(String(10))
+    pool_contract_on: Mapped[date | None] = mapped_column(Date)
     # Когда текущий менеджер получил лид. С этого момента 20 минут на принятие.
     pool_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     pool_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -178,6 +207,7 @@ class QuestionnaireCall(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     """Одна попытка дозвона: из них складывается дневная статистика менеджера."""
 
     __tablename__ = "questionnaire_calls"
+    __table_args__ = (Index("ix_questionnaire_calls_latest", "questionnaire_id", "created_at", "id"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("organizations.id", ondelete="RESTRICT"),
@@ -240,6 +270,7 @@ class PoolLeadAssignment(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
 
     __tablename__ = "pool_lead_assignments"
 
+    pool_round: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     organization_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("organizations.id", ondelete="RESTRICT"),
         nullable=False,
@@ -259,3 +290,22 @@ class PoolLeadAssignment(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+@event.listens_for(Client, "after_update")
+def _record_pool_contract(_mapper, connection, client: Client) -> None:
+    """Фиксируем первое начисление в транзакции смены этапа, а не при чтении отчёта."""
+    if not inspect(client).attrs.engagement_stage.history.has_changes():
+        return
+    if client.engagement_stage != EngagementStage.BANKRUPTCY or client.brought_by_id is None:
+        return
+    leads = ClientQuestionnaire.__table__
+    connection.execute(
+        leads.update()
+        .where(
+            leads.c.client_id == client.id,
+            leads.c.pool_intake.is_(True),
+            leads.c.pool_contract_on.is_(None),
+        )
+        .values(pool_contract_on=client.contract_date)
+    )

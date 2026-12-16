@@ -2,14 +2,24 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import Date, ForeignKey, Integer, Numeric
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Date, ForeignKey, Integer, Numeric, select
+from sqlalchemy.orm import Mapped, aliased, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
 
 
 class InstallmentPlan(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     __tablename__ = "installment_plans"
+
+    @classmethod
+    def is_current(cls):
+        """Reports use the same latest plan as the card. Mutations still require a single plan."""
+        other = aliased(cls)
+        latest = (
+            select(other.id).where(other.client_id == cls.client_id)
+            .order_by(other.created_at.desc(), other.id.desc()).limit(1).correlate(cls)
+        )
+        return cls.id == latest.scalar_subquery()
 
     client_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("clients.id", ondelete="RESTRICT"),

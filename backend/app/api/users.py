@@ -132,6 +132,10 @@ def update_user(
 ) -> User:
     user = _get_live_user(db, user_id, current_user)
     updates = payload.model_dump(exclude_unset=True)
+    if payload.lead_schedule is not None:
+        if updates.get("role", user.role) not in (UserRole.MANAGER, UserRole.HEAD_MANAGER):
+            raise HTTPException(status_code=422, detail="График раздачи доступен только менеджеру и начальнику отдела")
+        updates["lead_schedule"] = payload.lead_schedule.model_dump(mode="json")
 
     if "email" in updates or "phone" in updates:
         new_email = updates.get("email", user.email)
