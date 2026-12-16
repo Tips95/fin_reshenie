@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { MobileBottomNav } from "@/components/MobileBottomNav";
+import { LineIcon, type IconName } from "@/components/LineIcon";
 import { LogoMark } from "@/components/ui";
 import { APP_CREATOR } from "@/lib/brand";
 import { statusLabel } from "@/lib/format";
@@ -29,45 +30,45 @@ import { useOpenTasksCount } from "@/modules/tasks/useOpenTasksCount";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
 const navItems = [
-  { href: "/agent", label: "Мой кабинет", icon: "◈", shortLabel: "Кабинет", roles: ["agent"] },
-  { href: "/", label: "Главная", icon: "◈", shortLabel: "Главная", hideFor: ["call_center", "agent"] },
+  { href: "/agent", label: "Мой кабинет", icon: "home", shortLabel: "Кабинет", roles: ["agent"] },
+  { href: "/", label: "Главная", icon: "home", shortLabel: "Главная", hideFor: ["call_center", "agent"] },
   {
     href: "/overdues",
     label: "Просрочки",
-    icon: "⚠",
+    icon: "alert",
     shortLabel: "Просрочки",
     roles: ["owner", "manager", "head_manager", "collector"],
   },
   {
     href: "/leads",
     label: "Входящие",
-    icon: "▹",
+    icon: "inbox",
     shortLabel: "Входящие",
     roles: ["owner", "manager", "head_manager"],
   },
   {
     href: "/questionnaires",
     label: "Анкеты и визиты",
-    icon: "▤",
+    icon: "file",
     shortLabel: "Анкеты",
     hideFor: ["collector"],
   },
-  { href: "/agent/chat", label: "Чат с куратором", icon: "✉", shortLabel: "Чат", roles: ["agent"] },
-  { href: "/agent/rating", label: "Рейтинг", icon: "★", shortLabel: "Рейтинг", roles: ["agent"] },
-  { href: "/agent/price", label: "Прайс", icon: "₽", shortLabel: "Прайс", roles: ["agent"] },
-  { href: "/agent/guide", label: "Регламент", icon: "▧", shortLabel: "Регламент", roles: ["agent"] },
-  { href: "/agent/learn", label: "Обучение", icon: "✎", shortLabel: "Обучение", roles: ["agent"] },
+  { href: "/agent/chat", label: "Чат с куратором", icon: "message", shortLabel: "Чат", roles: ["agent"] },
+  { href: "/agent/rating", label: "Рейтинг", icon: "chart", shortLabel: "Рейтинг", roles: ["agent"] },
+  { href: "/agent/price", label: "Прайс", icon: "wallet", shortLabel: "Прайс", roles: ["agent"] },
+  { href: "/agent/guide", label: "Регламент", icon: "file", shortLabel: "Регламент", roles: ["agent"] },
+  { href: "/agent/learn", label: "Обучение", icon: "folder", shortLabel: "Обучение", roles: ["agent"] },
   {
     href: "/clients/contracts",
     label: "Договоры",
-    icon: "◎",
+    icon: "file",
     shortLabel: "Договоры",
     roles: ["owner", "manager", "head_manager", "call_center", "collector"],
   },
   {
     href: "/tasks",
     label: "Задачи",
-    icon: "◐",
+    icon: "check",
     shortLabel: "Задачи",
     roles: ["owner", "manager", "head_manager"],
     feature: "tasks" as const,
@@ -75,7 +76,7 @@ const navItems = [
   {
     href: "/clients/collection",
     label: "Сбор документов",
-    icon: "◫",
+    icon: "folder",
     shortLabel: "Сбор",
     feature: "document_collection" as const,
     hideFor: ["collector"],
@@ -83,58 +84,58 @@ const navItems = [
   {
     href: "/civil-cases",
     label: "Гражданские дела",
-    icon: "⚖",
+    icon: "scale",
     shortLabel: "Гражд.",
     roles: ["owner", "manager", "executor"],
   },
   {
     href: "/questionnaires/stats",
     label: "Статистика лидов",
-    icon: "◍",
+    icon: "chart",
     shortLabel: "Статист.",
     roles: ["owner", "manager", "head_manager"],
   },
   {
     href: "/agents",
     label: "Удалённые менеджеры",
-    icon: "◬",
+    icon: "users",
     shortLabel: "Удалённые",
     roles: ["owner", "manager", "head_manager"],
   },
   {
     href: "/analytics",
     label: "Аналитика",
-    icon: "◉",
+    icon: "pie",
     ownerOnly: true,
     feature: "analytics" as const,
   },
   {
     href: "/expenses",
     label: "Расходы и выплаты",
-    icon: "◇",
+    icon: "wallet",
     ownerOnly: true,
     feature: "expenses" as const,
   },
-  { href: "/audit", label: "Журнал", icon: "▣", ownerOnly: true },
-  { href: "/users", label: "Команда", icon: "◌", ownerOnly: true },
+  { href: "/audit", label: "Журнал", icon: "file", ownerOnly: true },
+  { href: "/users", label: "Команда", icon: "users", ownerOnly: true },
   {
     href: "/pricing",
     label: "Тарифы",
-    icon: "◆",
+    icon: "wallet",
     ownerOnly: true,
     feature: "pricing" as const,
   },
   {
     href: "/settings",
     label: "Настройки",
-    icon: "⚙",
+    icon: "settings",
     shortLabel: "Настр.",
     roles: ["owner", "collector"],
   },
 ] as Array<{
   href: string;
   label: string;
-  icon: string;
+  icon: IconName;
   shortLabel?: string;
   ownerOnly?: boolean;
   roles?: string[];
@@ -142,12 +143,12 @@ const navItems = [
   feature?: keyof ReturnType<typeof getOrganizationFeatures>;
 }>;
 
-const navGroups = [
-  { label: "Продажи", links: ["/leads", "/questionnaires", "/agents"] },
-  { label: "Клиенты и дела", links: ["/clients/contracts", "/clients/collection", "/civil-cases"] },
-  { label: "Финансы", links: ["/overdues", "/expenses"] },
-  { label: "Аналитика", links: ["/analytics", "/questionnaires/stats"] },
-  { label: "Управление", links: ["/users", "/pricing", "/audit", "/settings"] },
+const navGroups: { label: string; icon: IconName; links: string[] }[] = [
+  { label: "Продажи", icon: "chart", links: ["/leads", "/questionnaires", "/agents"] },
+  { label: "Клиенты и дела", icon: "users", links: ["/clients/contracts", "/clients/collection", "/civil-cases"] },
+  { label: "Финансы", icon: "wallet", links: ["/overdues", "/expenses"] },
+  { label: "Аналитика", icon: "pie", links: ["/analytics", "/questionnaires/stats"] },
+  { label: "Управление", icon: "settings", links: ["/users", "/pricing", "/audit", "/settings"] },
 ];
 
 function pageTitle(pathname: string): string {
@@ -235,7 +236,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <Link key={item.href} href={item.href} data-tour={`nav-${item.href}`}
         aria-current={active ? "page" : undefined}
         className={cn(active ? "nav-item-active" : "nav-item-inactive", "relative")}>
-        <span className="w-4 text-center text-[11px] opacity-70">{item.icon}</span>
+        <LineIcon name={item.icon} />
         <span className="min-w-0 truncate">{item.label}</span>
         {badge > 0 && (
           <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-status-danger-solid px-1 text-[10px] font-bold text-white">
@@ -264,13 +265,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen mesh-bg">
-      <div className="mx-auto flex min-h-screen w-full max-w-[1440px]">
-        <aside className="app-sidebar sticky top-0 hidden h-screen w-56 shrink-0 flex-col px-2.5 py-3 shadow-card lg:flex">
-          <div className="flex items-center gap-2.5 border-b border-chrome-border px-1 pb-3">
-            <LogoMark />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold leading-tight tracking-tight">{companyName}</p>
-              <p className="mt-0.5 text-[11px] leading-tight text-chrome-muted">Компания</p>
+      <div className="mx-auto flex min-h-screen w-full max-w-[1680px]">
+        <aside className="app-sidebar sticky top-0 hidden h-screen w-56 shrink-0 flex-col px-3 py-4 lg:flex xl:w-60">
+          <div className="flex items-center gap-3 border-b border-chrome-border px-1 pb-4">
+            <LogoMark className="!h-10 !w-10" />
+            <div className="min-w-0" title={companyName}>
+              <p className="truncate text-lg font-extrabold uppercase leading-tight tracking-tight">
+                {/решение/i.test(companyName) ? "Решение" : companyName}
+              </p>
+              <p className="mt-0.5 truncate text-xs text-chrome-muted">
+                {/решение/i.test(companyName) ? "Правовой центр" : "Рабочее пространство"}
+              </p>
             </div>
           </div>
 
@@ -278,15 +283,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {visibleNav.length <= 6 || isRemoteAgent(user) ? visibleNav.map(navLink) : (
               <>
                 {visibleNav.filter(item => !navGroups.some(group => group.links.includes(item.href))).map(navLink)}
-                {navGroups.map(({ label, links }) => {
+                {navGroups.map(({ label, links, icon }) => {
                   const rows = visibleNav.filter(item => links.includes(item.href));
                   if (rows.length <= 1) return rows.map(navLink);
                   const active = rows.some(item => isNavActive(pathname, item.href));
                   return (
-                    <details key={label} open={active || label === "Продажи"} className="group">
-                      <summary className={cn(active ? "nav-item-active" : "nav-item-inactive", "cursor-pointer list-none [&::-webkit-details-marker]:hidden")}>
-                        <span className="w-4 text-center transition-transform group-open:rotate-90">›</span>
+                    <details key={label} open={active} className="group">
+                      <summary className="nav-item-inactive cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+                        <LineIcon name={icon} />
                         {label}
+                        <LineIcon name="arrow" className="ml-auto h-4 w-4 transition-transform group-open:rotate-90" />
                       </summary>
                       <div className="ml-3 mt-1 space-y-1 border-l border-chrome-border pl-1">{rows.map(navLink)}</div>
                     </details>
@@ -317,28 +323,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="app-header sticky top-0 z-20 px-page-x py-2.5 shadow-soft lg:px-4">
+          <header className="app-header sticky top-0 z-20 px-page-x py-3 lg:px-6">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5">
+              <div className={cn("flex min-w-0 items-center gap-2.5", !isRemoteAgent(user) && "lg:hidden")}>
                 <LogoMark className="lg:hidden" />
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold tracking-tight text-chrome-text lg:text-[13px] lg:font-medium lg:text-chrome-muted">
-                    {visibleNav.find(item => item.href === pathname)?.label ?? pageTitle(pathname)}
-                  </p>
-                  <p className="truncate text-[11px] text-chrome-muted lg:hidden">{companyName}</p>
-                </div>
+                <p className="truncate text-sm font-semibold tracking-tight">
+                  {visibleNav.find(item => item.href === pathname)?.label ?? pageTitle(pathname)}
+                </p>
               </div>
               {user && (
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2 lg:flex-1 lg:gap-4">
                   {!isRemoteAgent(user) && <GlobalSearch />}
-                  <NotificationBell />
-                  <div className="text-right">
-                    <p className="max-w-[92px] truncate text-xs font-semibold tracking-tight text-chrome-text sm:max-w-[200px]">
+                  <div className="lg:ml-auto"><NotificationBell /></div>
+                  <span className="hidden h-9 w-9 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-800 lg:flex">
+                    {user.full_name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase()}
+                  </span>
+                  <div className="text-right lg:text-left">
+                    <p className="max-w-[90px] truncate text-xs font-semibold sm:max-w-[190px] lg:text-sm">
                       {user.full_name}
                     </p>
+                    <p className="hidden text-xs text-muted lg:block">{statusLabel(user.role)}</p>
                     <button
                       onClick={logout}
-                      className="interactive text-[11px] font-medium text-chrome-muted hover:text-chrome-text lg:hidden"
+                      className="interactive text-[11px] font-medium text-muted hover:text-foreground lg:hidden"
                     >
                       Выйти
                     </button>
@@ -348,7 +355,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </header>
 
-          <main className="mobile-shell-main min-w-0 flex-1 px-page-x pt-page-y lg:px-4 lg:py-3">
+          <main className="mobile-shell-main min-w-0 flex-1 px-page-x pt-page-y lg:px-6 lg:py-5">
             {user && (user.role === "manager" || user.role === "head_manager" || user.role === "owner") ? (
               <LeadPushBanner />
             ) : null}

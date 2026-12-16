@@ -3,44 +3,36 @@
 @tailwind utilities;
 
 :root {
-  --background: #eef0f3;
-  --foreground: #12131a;
-  --muted: #6a6d78;
+  --background: #eef2f9;
+  --foreground: #101b31;
+  --muted: #586881;
+  --surface: #fff;
+  --surface-muted: #f4f7fc;
+  --border: #dce3ee;
+  --border-strong: #bbc8db;
 
-  --surface: #ffffff;
-  --surface-muted: #f4f5f7;
+  --brand-50: #eff5ff;
+  --brand-100: #deebff;
+  --brand-200: #bbd6ff;
+  --brand-300: #91bbff;
+  --brand-400: #5899ff;
+  --brand-500: #3078fa;
+  --brand-600: #145be5;
+  --brand-700: #104bc6;
+  --brand-800: #153e98;
+  --brand-900: #12316c;
+  --brand-950: #0b1d41;
 
-  --border: #e2e4ea;
-  --border-strong: #c5c8d2;
-
-  /* Фирменный красный из логотипа: светлые ступени — для подложек и пилюль,
-     тёмные (800–950) — почти чёрные, для навигации и логотипа. */
-  --brand-50: #fff5f5;
-  --brand-100: #ffe3e5;
-  --brand-200: #fecdd1;
-  --brand-300: #fca5ac;
-  --brand-400: #f6606f;
-  --brand-500: #e51c2a;
-  --brand-600: #d1101d;
-  --brand-700: #ad0c17;
-  --brand-800: #7d0810;
-  --brand-900: #4a050a;
-  --brand-950: #14070a;
-
-  /* Тёмный каркас: боковое меню, шапка, мобильная навигация. */
-  --chrome: #0a0a0c;
-  --chrome-elevated: #15151a;
-  --chrome-hover: #1f1f26;
-  --chrome-border: #26262e;
-  --chrome-text: #f3f4f6;
-  --chrome-muted: #9a9ba5;
-
-  --brand-gradient: linear-gradient(135deg, #e8202e 0%, #c50d1a 100%);
-  --brand-gradient-hover: linear-gradient(135deg, #f2333f 0%, #d4111e 100%);
-  /* Плашка баланса: фирменный красный сверху, вишнёвая глубина снизу —
-     тот же переход, что на логотипе, вместо плоского чёрного. */
-  --hero-gradient: linear-gradient(145deg, #e8202e 0%, #c00d1b 42%, #6d0710 78%, #3a040a 100%);
-  --chrome-gradient: linear-gradient(180deg, #131318 0%, #0a0a0c 55%, #150709 100%);
+  --chrome: #101b2f;
+  --chrome-elevated: #182843;
+  --chrome-hover: #203557;
+  --chrome-border: #2a3b56;
+  --chrome-text: #f7faff;
+  --chrome-muted: #c1cfe3;
+  --brand-gradient: linear-gradient(120deg, #1463ef, #094bda);
+  --brand-gradient-hover: linear-gradient(120deg, #0f54dc, #093cbb);
+  --hero-gradient: linear-gradient(135deg, #102a55, #0b1b37);
+  --chrome-gradient: linear-gradient(175deg, #101e35, #0c1628);
 
   --status-success-bg: #ecfdf3;
   --status-success-border: #a8e6c4;
@@ -52,13 +44,11 @@
   --status-warning-text: #8a5106;
   --status-warning-solid: #d98410;
 
-  /* Просрочка — вишнёвая: тревожная, но не спорит с фирменным красным.
-     Отличает её от бренда яркая полоса слева у строки. */
-  --status-danger-bg: #fdf1f3;
-  --status-danger-border: #edc7ce;
-  --status-danger-text: #78101f;
-  --status-danger-solid: #9a1226;
-  --status-danger-stripe: #e51c2a;
+  --status-danger-bg: #fff1f2;
+  --status-danger-border: #fecdd3;
+  --status-danger-text: #b71b34;
+  --status-danger-solid: #d72740;
+  --status-danger-stripe: #e63850;
 
   --status-neutral-bg: #f3f4f6;
   --status-neutral-border: #e4e6ea;
@@ -66,15 +56,15 @@
   --status-neutral-solid: #6c6e76;
 
   --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1rem;
-  --radius-xl: 1.25rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 0.875rem;
 
   /* Поверхности: граница + мягкая глубина без тяжёлого glow. */
   --shadow-soft: 0 1px 2px rgb(18 19 26 / 0.04);
   --shadow-card: 0 1px 2px rgb(18 19 26 / 0.04), 0 4px 12px rgb(18 19 26 / 0.03);
   --shadow-hover: 0 4px 8px rgb(18 19 26 / 0.05), 0 12px 28px rgb(18 19 26 / 0.08);
-  --shadow-brand: 0 2px 8px rgb(209 16 29 / 0.22), 0 6px 16px rgb(209 16 29 / 0.12);
+  --shadow-brand: 0 2px 8px rgb(20 91 229 / 0.22), 0 6px 16px rgb(20 91 229 / 0.12);
   --shadow-hero: 0 12px 32px rgb(10 10 12 / 0.28);
 
   --space-page-x: 1.125rem;
@@ -86,7 +76,7 @@
   --mobile-nav-height: 3.75rem;
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
 
-  --focus-ring: 0 0 0 3px rgb(209 16 29 / 0.18);
+  --focus-ring: 0 0 0 3px rgb(20 91 229 / 0.18);
 }
 
 @media (max-width: 1023px) {
@@ -129,12 +119,8 @@ body {
 }
 
 @layer utilities {
-  /* Фон рабочей области: два мягких пятна — brand и нейтраль. */
   .mesh-bg {
-    background-color: var(--background);
-    background-image:
-      radial-gradient(920px 420px at 100% -10%, rgb(229 28 42 / 0.07), transparent 62%),
-      radial-gradient(780px 360px at -8% 18%, rgb(18 19 26 / 0.035), transparent 58%);
+    background: var(--background);
   }
 }
 
@@ -187,7 +173,6 @@ body {
     @apply text-[1.65rem] font-bold leading-none tracking-tight text-foreground;
   }
 
-  /* Главная сумма экрана — фирменная красная плашка, как баланс счёта. */
   .metric-hero {
     @apply relative overflow-hidden rounded-2xl px-5 py-5 text-white;
     background-image: var(--hero-gradient);
@@ -221,7 +206,7 @@ body {
 
   /* Четыре ступени: заголовок, значение, текст, подпись. */
   .type-caption {
-    @apply text-[11px] font-semibold uppercase tracking-[0.06em] text-muted;
+    @apply text-xs font-medium tracking-normal text-muted;
   }
 
   .type-hint {
@@ -229,7 +214,7 @@ body {
   }
 
   .type-page-title {
-    @apply text-xl font-semibold leading-tight tracking-tight text-foreground;
+    @apply text-2xl font-bold leading-tight tracking-tight text-foreground lg:text-[28px];
   }
 
   .alert-danger {
@@ -248,7 +233,6 @@ body {
     @apply interactive font-semibold text-brand-700 hover:text-brand-600;
   }
 
-  /* Главное действие: фирменный красный с лёгким глянцем, как на логотипе. */
   .btn-primary {
     @apply text-white;
     border-color: var(--brand-700);
@@ -259,7 +243,7 @@ body {
   .btn-primary:hover {
     border-color: var(--brand-800);
     background-image: var(--brand-gradient-hover);
-    box-shadow: 0 4px 14px rgb(209 16 29 / 0.3);
+    box-shadow: 0 4px 14px rgb(20 91 229 / 0.3);
     transform: translateY(-0.5px);
   }
 
@@ -273,30 +257,12 @@ body {
     background-image: var(--chrome-gradient);
     border-right: 1px solid var(--chrome-border);
     color: var(--chrome-text);
-    position: relative;
-  }
-
-  /* Красная линия по краю меню — повторяет разделитель на логотипе. */
-  .app-sidebar::after {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    right: -1px;
-    width: 1px;
-    background: linear-gradient(
-      180deg,
-      transparent 0%,
-      rgb(229 28 42 / 0.55) 30%,
-      rgb(229 28 42 / 0.55) 70%,
-      transparent 100%
-    );
   }
 
   .app-header {
-    background-color: rgb(10 10 12 / 0.92);
-    border-bottom: 1px solid var(--chrome-border);
-    color: var(--chrome-text);
-    backdrop-filter: blur(10px);
+    background: #f7f9fd;
+    border-bottom: 1px solid var(--border);
+    color: var(--foreground);
   }
 
   .chrome-panel {
@@ -318,13 +284,12 @@ body {
   }
 
   .nav-item {
-    @apply interactive flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium;
+    @apply interactive flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium;
   }
 
   .nav-item-active {
-    @apply nav-item text-chrome-text;
-    background-color: rgb(255 255 255 / 0.1);
-    box-shadow: inset 2px 0 0 rgb(255 255 255 / 0.9);
+    @apply nav-item text-white;
+    background-image: var(--brand-gradient);
   }
 
   .nav-item-inactive {
@@ -332,15 +297,15 @@ body {
   }
 
   .data-table {
-    @apply min-w-full text-xs;
+    @apply min-w-full text-[13px];
   }
 
   .data-table thead tr {
-    @apply border-b border-border bg-surface-muted text-left text-[11px] uppercase tracking-[0.05em] text-muted;
+    @apply border-b border-border bg-surface-muted text-left text-xs text-muted;
   }
 
   .data-table th {
-    @apply px-2 py-1.5 font-semibold;
+    @apply px-2 py-2 font-semibold;
   }
 
   .data-table tbody tr {
@@ -348,7 +313,7 @@ body {
   }
 
   .data-table td {
-    @apply px-2 py-1 align-middle;
+    @apply px-2 py-2 align-middle;
   }
 
   .data-table tbody tr.is-editing {
@@ -365,7 +330,6 @@ body {
     @apply bg-status-danger-bg hover:bg-status-danger-bg;
   }
 
-  /* Полоса слева отделяет просрочку от фирменного красного в кнопках. */
   .data-table tbody tr.is-overdue td:first-child {
     border-left: 3px solid var(--status-danger-stripe);
   }
@@ -564,7 +528,6 @@ body {
     @apply text-[1.6rem] sm:text-[1.85rem];
   }
 
-  /* Главная сумма: фирменная красная плашка с мягким бликом слева сверху. */
   .cash-hero {
     @apply relative overflow-hidden rounded-xl border border-brand-700 text-white;
     background-image: var(--hero-gradient);
@@ -706,7 +669,7 @@ body {
 
   .mobile-bottom-nav {
     @apply fixed inset-x-0 bottom-0 z-30 grid shadow-hover backdrop-blur;
-    background-color: rgb(10 10 12 / 0.97);
+    background-color: var(--chrome);
     border-top: 1px solid var(--chrome-border);
     grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
     padding-bottom: var(--safe-area-bottom);
@@ -729,7 +692,7 @@ body {
     right: 28%;
     height: 2.5px;
     border-radius: 0 0 3px 3px;
-    background-color: rgb(255 255 255 / 0.9);
+    background-color: var(--brand-400);
   }
 
   .mobile-menu-sheet {
@@ -754,14 +717,12 @@ body {
     border-left: 3px solid var(--status-danger-stripe);
   }
 
-  /* Вход — единственный экран без данных, поэтому он полностью в фирменных
-     чёрно-красных тонах логотипа. */
   .auth-page {
-    background-color: #08080a;
+    background-color: var(--chrome);
     background-image:
-      radial-gradient(1100px 460px at 8% -12%, rgb(229 28 42 / 0.2), transparent 62%),
-      radial-gradient(900px 420px at 108% 112%, rgb(229 28 42 / 0.16), transparent 62%),
-      linear-gradient(160deg, #131318 0%, #08080a 58%, #12070a 100%);
+      radial-gradient(1100px 460px at 8% -12%, rgb(20 91 229 / 0.2), transparent 62%),
+      radial-gradient(900px 420px at 108% 112%, rgb(20 91 229 / 0.16), transparent 62%),
+      var(--chrome-gradient);
   }
 
   .desktop-only {

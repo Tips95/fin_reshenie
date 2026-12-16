@@ -27,6 +27,7 @@ from app.services.cash_balance import (
 from app.services.collector_dashboard import get_collector_dashboard
 from app.services.cash_day import cash_day_report, save_cash_day_count
 from app.services.dashboard import get_dashboard_summary
+from app.services.owner_overview import OwnerOverview, owner_overview
 
 router = APIRouter()
 
@@ -38,6 +39,15 @@ def dashboard_summary(
     db: Session = Depends(get_db),
 ) -> DashboardSummary:
     return get_dashboard_summary(db, current_user, month=month)
+
+
+@router.get("/overview")
+def get_owner_overview(
+    month: str = Query(pattern=r"^[1-9]\d{3}-(0[1-9]|1[0-2])$"),
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> OwnerOverview:
+    return owner_overview(db, current_user, month)
 
 
 @router.get("/cash-day", response_model=CashDayReport)

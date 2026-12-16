@@ -533,16 +533,15 @@ export function FinanceOverview({ summary, finance }: { summary: DashboardSummar
           hint={plan?.withdrawal != null ? `Ориентир вывода ${money(plan.withdrawal)}` : "После обязательств"}
         />
         <Metric
-          label="Прибыль"
-          value={money(summary.net_profit_this_month)}
-          tone={Number(summary.net_profit_this_month) >= 0 ? "success" : "danger"}
-          hint="По банкротству"
+          label="Осталось оплатить"
+          value={money(summary.expenses_remaining_this_month)}
+          hint="По статьям расходов"
         />
         <Metric
-          label="Просрочка"
-          value={money(summary.overdue_amount)}
-          tone={Number(summary.overdue_amount) > 0 ? "danger" : "default"}
-          hint={`Клиентов: ${summary.clients_overdue} · на сегодня`}
+          label="Прогноз кассы"
+          value={money(summary.cash_forecast_end)}
+          tone={Number(summary.cash_forecast_end) < 0 ? "danger" : "default"}
+          hint="На конец месяца"
         />
       </MetricStrip>
       {warnings.length > 0 && <p className="alert-warning">{warnings.join(" · ")}</p>}

@@ -82,14 +82,14 @@ function Search({ contracts }: { contracts: boolean }) {
         aria-label="Поиск"
         title="Поиск (Ctrl + K)"
         onClick={() => setOpen(true)}
-        className="inline-flex min-h-8 min-w-8 items-center justify-center gap-2 rounded-lg border border-chrome-border bg-chrome-elevated px-2 text-xs text-chrome-text"
+        className="inline-flex h-10 min-w-9 items-center justify-center gap-3 rounded-lg border border-border-strong bg-surface px-2 text-sm text-muted hover:border-brand-400 lg:w-full lg:max-w-2xl lg:justify-start lg:px-4"
       >
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <circle cx="10" cy="10" r="7" />
           <path d="m15 15 6 6" />
         </svg>
-        <span className="hidden lg:inline">Поиск</span>
-        <kbd className="hidden text-[10px] text-chrome-muted xl:inline">Ctrl K</kbd>
+        <span className="hidden lg:inline">Найти клиента</span>
+        <kbd className="ml-auto hidden rounded border border-border px-1.5 text-xs xl:inline">Ctrl K</kbd>
       </button>
       {open && createPortal(
         <Modal open onClose={close} title="Поиск">

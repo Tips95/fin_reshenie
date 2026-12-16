@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { LineIcon, type IconName } from "./LineIcon";
 
 export type MobileNavItem = {
   href: string;
   label: string;
-  icon: string;
+  icon: IconName;
   shortLabel?: string;
 };
 
@@ -87,8 +88,8 @@ export function MobileBottomNav({
                   )}
                   onClick={() => setMenuOpen(false)}
                 >
-                  <span>
-                    <span className="mr-2 opacity-70">{item.icon}</span>
+                  <span className="flex items-center gap-2">
+                    <LineIcon name={item.icon} />
                     {item.label}
                   </span>
                   {count > 0 ? (
@@ -140,7 +141,7 @@ export function MobileBottomNav({
                 active && "mobile-bottom-nav-item-active",
               )}
             >
-              <span aria-hidden>{item.icon}</span>
+              <LineIcon name={item.icon} />
               <span>{item.shortLabel ?? item.label}</span>
               {renderBadge(item.href)}
             </Link>
@@ -153,7 +154,7 @@ export function MobileBottomNav({
             className={cn("mobile-bottom-nav-item", menuOpen && "mobile-bottom-nav-item-active")}
             onClick={() => setMenuOpen((open) => !open)}
           >
-            <span aria-hidden>☰</span>
+            <LineIcon name="menu" />
             <span>Ещё</span>
           </button>
         )}

@@ -130,14 +130,14 @@ export function NotificationBell() {
         aria-label={badgeLabel ? `Уведомления: ${badgeLabel}` : "Уведомления"}
         aria-expanded={open}
         onClick={() => void toggle()}
-        className="interactive relative flex h-9 w-9 items-center justify-center rounded-lg text-chrome-muted hover:bg-chrome-elevated hover:text-chrome-text"
+        className="interactive relative flex h-9 w-9 items-center justify-center rounded-lg text-foreground hover:bg-brand-100 hover:text-brand-700"
       >
-        <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+        <svg viewBox="0 0 24 24" className="h-[22px] w-[22px]" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
           <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
         {badge > 0 ? (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-none text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-status-danger-solid px-1 text-[10px] font-bold leading-none text-white">
             {badge > 99 ? "99+" : badge}
           </span>
         ) : null}

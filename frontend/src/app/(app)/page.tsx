@@ -24,6 +24,7 @@ import { useAuth } from "@/modules/auth/AuthProvider";
 import { CashDayPanel } from "@/modules/dashboard/CashDayPanel";
 import { DashboardReport, DashboardReports } from "@/modules/dashboard/DashboardReport";
 import { FinanceOverview, FinancePlan, useFinancePlan } from "@/modules/dashboard/FinancePlan";
+import { OwnerOverview } from "@/modules/dashboard/OwnerOverview";
 import { WorkToday } from "@/modules/workspace/WorkToday";
 import { CollectorDashboard } from "@/modules/overdues/CollectorDashboard";
 import { PaymentRemindersModal } from "@/modules/overdues/PaymentRemindersModal";
@@ -325,58 +326,43 @@ function OfficeDashboard() {
                   }
                   aria-label="Отчётный месяц"
                 />
-                {isOwner && (
-                  <ActionMenu label="Действия дашборда" className="xl:hidden">
+                {isOwner ? (
+                  <>
+                    {showQuestionnaires && (
+                      <Link href="/questionnaires/new" className="btn-primary inline-flex min-h-10 items-center gap-2 rounded-lg px-4 text-sm font-semibold">
+                        <span aria-hidden="true" className="text-lg">+</span> Новый лид
+                      </Link>
+                    )}
+                    <ActionMenu label="Действия руководителя">
+                      {shortcuts.filter(item => item.href !== "/questionnaires/new").map(({ href, label }) => (
+                        <Link key={href} role="menuitem" className="action-menu-item" href={href}>{label}</Link>
+                      ))}
+                      <ActionMenuItem onClick={() => setRemindersOpen(true)}>WhatsApp</ActionMenuItem>
+                    </ActionMenu>
+                  </>
+                ) : (
+                  <div className="contents">
                     {shortcuts.map(({ href, label }) => (
-                      <Link key={href} role="menuitem" className="action-menu-item" href={href}>
+                      <Link
+                        key={href}
+                        href={href}
+                        className={`interactive inline-flex min-h-[40px] items-center rounded-lg border px-3.5 py-1.5 text-[13px] font-semibold tracking-tight lg:min-h-[36px] ${
+                          href === "/questionnaires/new"
+                            ? "btn-primary"
+                            : "border-border-strong bg-surface shadow-soft hover:bg-surface-muted"
+                        }`}
+                      >
                         {label}
                       </Link>
                     ))}
-                    <ActionMenuItem onClick={() => setRemindersOpen(true)}>WhatsApp</ActionMenuItem>
-                  </ActionMenu>
+                  </div>
                 )}
-                <div className={isOwner ? "hidden items-center gap-1.5 xl:flex" : "contents"}>
-                  {shortcuts.map(({ href, label }) => (
-                    <Link
-                      key={href}
-                      href={href}
-                      className={`interactive inline-flex min-h-[40px] items-center rounded-lg border px-3.5 py-1.5 text-[13px] font-semibold tracking-tight lg:min-h-[36px] ${
-                        href === "/questionnaires/new"
-                          ? "btn-primary"
-                          : "border-border-strong bg-surface shadow-soft hover:bg-surface-muted"
-                      }`}
-                    >
-                      {label}
-                    </Link>
-                  ))}
-                  {isOwner ? (
-                    <Button type="button" onClick={() => setRemindersOpen(true)}>
-                      WhatsApp
-                    </Button>
-                  ) : null}
-                </div>
               </div>
             ) : undefined
           }
         />
 
-        {isOwner ? (
-          <nav aria-label="Контроль работы" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-            {[
-              ...(features.tasks ? [{ href: "/tasks", label: "Открытые задачи", value: openTasksCount }] : []),
-              { href: "/overdues", label: "Клиенты с просрочкой", value: summary.clients_overdue },
-              ...(showQuestionnaires ? [
-                { href: "/questionnaires?view=desk", label: "Колл-центр", value: "Дожим и визиты" },
-                { href: "/questionnaires/stats", label: "Продажи", value: "Статистика лидов" },
-              ] : []),
-            ].map(({ href, label, value }) => (
-              <Link key={href} href={href} className="rounded-xl border border-border bg-surface p-3 shadow-soft hover:border-brand-500">
-                <span className="block text-xs text-muted">{label}</span>
-                <span className="mt-1 block text-sm font-semibold">{value} →</span>
-              </Link>
-            ))}
-          </nav>
-        ) : <WorkToday />}
+        {!isOwner && <WorkToday />}
         {isOwner ? (
           <PaymentRemindersModal open={remindersOpen} onClose={() => setRemindersOpen(false)} month={month} />
         ) : null}
@@ -391,7 +377,11 @@ function OfficeDashboard() {
         )}
 
         {isOwner ? (
-          <FinanceOverview summary={summary} finance={finance} />
+          <>
+            <OwnerOverview summary={summary} tasks={features.tasks} />
+            <h2 className="pt-2 text-lg font-bold">Касса и обязательства</h2>
+            <FinanceOverview summary={summary} finance={finance} />
+          </>
         ) : (
           <MetricStrip columns={4}>
             <Metric label="Всего клиентов" value={summary.clients_total} tone="brand" />
