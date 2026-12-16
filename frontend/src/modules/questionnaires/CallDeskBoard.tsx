@@ -29,7 +29,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   },
   {
     id: "mine",
-    label: "Мои",
+    label: "Мои лиды",
     hint: "Кого вы завели сами и передали менеджеру — остаются у вас, пока человек не пришёл",
   },
   {
@@ -39,13 +39,13 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   },
   {
     id: "visit",
-    label: "На приёме",
+    label: "Визиты",
     hint: "Подтвердите «иду» или проверьте, кто сегодня в офисе",
   },
   {
     id: "pay",
-    label: "Выплаты",
-    hint: "Новый лид: 500 ₽ за явку при переводе на сбор и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ и 5% с гражданского",
+    label: "Начисления",
+    hint: "С 16.12.2026 за визит в офис — 500 ₽, за договор по банкротству — 1 000 ₽, за гражданское дело — 5%.",
   },
 ];
 
@@ -98,9 +98,9 @@ function isMine(item: QuestionnaireBrief, userId: string | undefined, mode: "ope
   if (!isOpenLead(item) || item.showed_at) return false;
   if (mode === "owner") {
     // У руководителя — все лиды, которые колл-центр уже «забрал» на себя.
-    return Boolean(item.followup_by_id);
+    return Boolean(item.followup_by_id || item.pool_intake);
   }
-  if (!userId || item.pool_intake) return false;
+  if (!userId) return false;
   return item.created_by_id === userId || item.followup_by_id === userId;
 }
 
@@ -127,6 +127,8 @@ export function CallDeskBoard({
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<TabId>("dozhim");
   const [tabReady, setTabReady] = useState(false);
+  const [intakeOpen, setIntakeOpen] = useState(false);
+  const showPayouts = tab === "pay" && !intakeOpen;
   const [payouts, setPayouts] = useState<CallCenterPayouts | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" | "info" } | null>(
@@ -142,27 +144,28 @@ export function CallDeskBoard({
   }
 
   useEffect(() => {
+    if (intakeOpen) return;
     let alive = true;
     const handle = window.setTimeout(() => {
       void (async () => {
         setLoading(true);
         try {
-          const next = await questionnairesApi.list({
-            search: search.trim().length >= 2 ? search.trim() : undefined,
-          });
-          if (!alive) return;
-          setItems(next);
-          setError(null);
-          try {
+          if (showPayouts) {
             const payments = await questionnairesApi.payouts();
             if (!alive) return;
             setPayouts(payments);
-            setUpdatedAt(new Date().toISOString());
-          } catch {
-            if (alive) setError("Не удалось обновить выплаты");
+          } else {
+            const next = await questionnairesApi.list({
+              search: search.trim().length >= 2 ? search.trim() : undefined,
+            });
+            if (!alive) return;
+            setItems(next);
           }
+          setError(null);
+          setUpdatedAt(new Date().toISOString());
         } catch (err) {
-          if (alive) setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить очередь");
+          if (alive) setError(err instanceof ApiRequestError ? err.message :
+            showPayouts ? "Не удалось обновить начисления" : "Не удалось загрузить очередь");
         } finally {
           if (alive) setLoading(false);
         }
@@ -172,7 +175,7 @@ export function CallDeskBoard({
       alive = false;
       window.clearTimeout(handle);
     };
-  }, [search, reloadToken, retry]);
+  }, [search, reloadToken, retry, showPayouts, intakeOpen]);
 
   const today = todayIsoDate();
   const tomorrow = addDaysIsoDate(1);
@@ -192,7 +195,7 @@ export function CallDeskBoard({
 
   useEffect(() => {
     if (loading || tabReady) return;
-    const preferred: TabId[] = ["dozhim", "mine", "visit", "missed"];
+    const preferred: TabId[] = ["missed", "visit", "dozhim", "mine"];
     const next = preferred.find((id) => {
       if (id === "dozhim") return queues.dozhim.length > 0;
       if (id === "mine") return queues.mine.length > 0;
@@ -248,209 +251,203 @@ export function CallDeskBoard({
       ) : null}
 
       <PageHeader
-        title={mode === "owner" ? "Контроль дожима" : "Дожим"}
-        subtitle={
-          mode === "owner"
-            ? "Очереди колл-центра: дожим, неявки и подтверждение визита."
-            : "Новый лид: 500 ₽ при подтверждённой явке и переводе на сбор, 1 000 ₽ с договора. За дистанционное оформление без визита 500 ₽ не начисляются."
-        }
+        title={mode === "owner" ? "Контроль колл-центра" : "Колл-центр"}
         action={
           mode === "owner" ? undefined : (
-            <Button type="button" variant="secondary" onClick={() => router.push("/questionnaires/new")}>
-              Редкий: свой звонок
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {intakeOpen && (
+                <Button type="button" variant="secondary" onClick={() => router.push("/questionnaires/new")}>
+                  Записать самостоятельно
+                </Button>
+              )}
+              <Button type="button" onClick={() => setIntakeOpen(!intakeOpen)}>
+                {intakeOpen ? "Вернуться к звонкам" : "+ Заявка и раздача"}
+              </Button>
+            </div>
           )
         }
       />
 
       {mode === "operator" ? (
-        <form
-          className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const nameError = validateFullName(intake.full_name);
-            const phoneError = validatePhone(intake.phone);
-            const note = intake.note.trim();
-            if (nameError || phoneError || !note) {
-              setIntakeError(nameError || phoneError || "Напишите короткую информацию");
-              return;
-            }
-            setIntakeError(null);
-            setIntakeBusy(true);
-            void (async () => {
-              try {
-                const created = await questionnairesApi.createPool({
-                  full_name: intake.full_name.trim().replace(/\s+/g, " "),
-                  phone: intake.phone.trim(),
-                  lead_source: intake.lead_source.trim() || null,
-                  note,
-                });
-                setIntake(EMPTY_INTAKE);
-                notifyLeadChange();
-                setToast({
-                  message: created.assigned_manager_name
-                    ? `Лид у ${created.assigned_manager_name}`
-                    : created.pool_needs_attention ? "Лид сохранён. Нужен ответственный" : "Лид отдан в раздачу",
-                  tone: "success",
-                });
-              } catch (err) {
-                setIntakeError(err instanceof ApiRequestError ? err.message : "Не удалось отдать лид");
-              } finally {
-                setIntakeBusy(false);
+        <div hidden={!intakeOpen}>
+          <form
+            className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const nameError = validateFullName(intake.full_name);
+              const phoneError = validatePhone(intake.phone);
+              const note = intake.note.trim();
+              if (nameError || phoneError || !note) {
+                setIntakeError(nameError || phoneError || "Напишите короткую информацию");
+                return;
               }
-            })();
-          }}
-        >
-          <h2 className="text-sm font-semibold text-foreground">Новый лид</h2>
-          <p className="mt-0.5 text-xs text-muted">
-            Менеджера выбирает система. У него 20 минут на первый звонок.
-          </p>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_170px_1fr_1.3fr_auto]">
-            <FormField label="Фамилия и имя">
-              <Input
-                value={intake.full_name}
-                autoComplete="off"
-                onChange={(event) => setIntake((row) => ({ ...row, full_name: event.target.value }))}
-              />
-            </FormField>
-            <FormField label="Телефон">
-              <PhoneInput
-                value={intake.phone}
-                onValueChange={(phone) => setIntake((row) => ({ ...row, phone }))}
-              />
-            </FormField>
-            <FormField label="Источник">
-              <Input
-                value={intake.lead_source}
-                maxLength={100}
-                placeholder="Например, сайт"
-                onChange={(event) => setIntake((row) => ({ ...row, lead_source: event.target.value }))}
-              />
-            </FormField>
-            <FormField label="Коротко">
-              <Input
-                value={intake.note}
-                maxLength={2000}
-                placeholder="Суть обращения"
-                onChange={(event) => setIntake((row) => ({ ...row, note: event.target.value }))}
-              />
-            </FormField>
-            <Button type="submit" disabled={intakeBusy}>
-              {intakeBusy ? "Отдаём..." : "Отдать в раздачу"}
-            </Button>
+              setIntakeError(null);
+              setIntakeBusy(true);
+              void (async () => {
+                try {
+                  const created = await questionnairesApi.createPool({
+                    full_name: intake.full_name.trim().replace(/\s+/g, " "),
+                    phone: intake.phone.trim(),
+                    lead_source: intake.lead_source.trim() || null,
+                    note,
+                  });
+                  setIntake(EMPTY_INTAKE);
+                  notifyLeadChange();
+                  setToast({
+                    message: created.assigned_manager_name
+                      ? `Лид у ${created.assigned_manager_name}`
+                      : created.pool_needs_attention ? "Лид сохранён. Нужен ответственный" : "Лид отдан в раздачу",
+                    tone: "success",
+                  });
+                } catch (err) {
+                  setIntakeError(err instanceof ApiRequestError ? err.message : "Не удалось отдать лид");
+                } finally {
+                  setIntakeBusy(false);
+                }
+              })();
+            }}
+          >
+          <h2 className="text-sm font-semibold text-foreground">Новая заявка</h2>
+            <p className="mt-0.5 text-xs text-muted">
+              Менеджера выбирает система. У него 20 минут на первый звонок.
+            </p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_170px_1fr_1.3fr_auto]">
+              <FormField label="Фамилия и имя">
+                <Input
+                  value={intake.full_name}
+                  autoComplete="off"
+                  onChange={(event) => setIntake((row) => ({ ...row, full_name: event.target.value }))}
+                />
+              </FormField>
+              <FormField label="Телефон">
+                <PhoneInput
+                  value={intake.phone}
+                  onValueChange={(phone) => setIntake((row) => ({ ...row, phone }))}
+                />
+              </FormField>
+              <FormField label="Источник">
+                <Input
+                  value={intake.lead_source}
+                  maxLength={100}
+                  placeholder="Например, сайт"
+                  onChange={(event) => setIntake((row) => ({ ...row, lead_source: event.target.value }))}
+                />
+              </FormField>
+              <FormField label="Коротко">
+                <Input
+                  value={intake.note}
+                  maxLength={2000}
+                  placeholder="Суть обращения"
+                  onChange={(event) => setIntake((row) => ({ ...row, note: event.target.value }))}
+                />
+              </FormField>
+              <Button type="submit" disabled={intakeBusy}>
+                {intakeBusy ? "Отдаём..." : "Отдать в раздачу"}
+              </Button>
+            </div>
+            {intakeError ? <p className="mt-2 text-xs text-danger">{intakeError}</p> : null}
+          </form>
+          {intakeOpen && (
+            <section className="mt-4 min-w-0 space-y-2">
+              <h2 className="text-sm font-semibold text-foreground">Раздача менеджерам</h2>
+              <LeadPoolQueue />
+              <details className="rounded-xl border border-border bg-surface p-3">
+                <summary className="cursor-pointer text-sm font-medium">Эффективность раздачи</summary>
+                <PoolEffectiveness />
+              </details>
+            </section>
+          )}
           </div>
-          {intakeError ? <p className="mt-2 text-xs text-danger">{intakeError}</p> : null}
-        </form>
       ) : null}
 
-      {mode === "operator" ? (
-        <section className="min-w-0 space-y-2">
-          <h2 className="text-sm font-semibold text-foreground">Раздача</h2>
-          <LeadPoolQueue />
-        </section>
-      ) : null}
-      {mode === "operator" ? <PoolEffectiveness /> : null}
+      <div hidden={intakeOpen} className="space-y-3">
 
-      <section className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:p-4">
-        <ol className="grid gap-2 text-xs text-muted sm:grid-cols-3">
-          <li className="rounded-lg bg-surface-muted/60 px-3 py-2">
-            <span className="font-semibold text-foreground">1. Менеджер</span>
-            <br />
-            Связался, понял банкротство или гражданское, записал на приём. Если сам не дожал — жмёт «Дожим».
-          </li>
-          <li className="rounded-lg bg-brand-50 px-3 py-2">
-            <span className="font-semibold text-brand-800">2. Вы</span>
-            <br />
-            Берёте из вкладки «Дожим», звоните, приглашаете, подтверждаете «иду» или даёте новую дату.
-          </li>
-          <li className="rounded-lg bg-surface-muted/60 px-3 py-2">
-            <span className="font-semibold text-foreground">3. Офис</span>
-            <br />
-            Клиент пришёл и заключился — сумма появляется во вкладке «Выплаты».
-          </li>
-        </ol>
-      </section>
-
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div className="flex flex-wrap gap-1.5">
-          {TABS.map((row) => {
-            const active = tab === row.id;
-            const count = counts[row.id];
-            return (
-              <button
-                key={row.id}
-                type="button"
-                onClick={() => setTab(row.id)}
-                className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  active
-                    ? "bg-brand-600 text-white shadow-soft"
-                    : "border border-border bg-surface text-foreground hover:bg-surface-muted/60"
-                }`}
-              >
-                {row.label}
-                <span
-                  className={`ml-2 tabular-nums ${active ? "text-white/90" : "text-muted"}`}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {TABS.map((row) => {
+              const active = tab === row.id;
+              const count = counts[row.id];
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => { setTabReady(true); setTab(row.id); }}
+                  className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
+                    active
+                      ? "bg-brand-600 text-white shadow-soft"
+                      : "border border-border bg-surface text-foreground hover:bg-surface-muted/60"
+                  }`}
                 >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <Input
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Найти по имени или телефону"
-          className="sm:ml-auto sm:max-w-xs"
-        />
-      </div>
-
-      <p className="text-sm text-muted">{activeTab.hint}</p>
-
-      <LeadRefreshError query={{ error, updatedAt, refresh: () => setRetry((value) => value + 1) }} />
-
-      {openId ? (
-        <LeadQuickModal
-          id={openId}
-          mode={mode}
-          canAssign={canAssignLeads(user)}
-          onClose={() => setOpenId(null)}
-          onChanged={mergeItem}
-          onError={(message) => setToast({ message, tone: "error" })}
-        />
-      ) : null}
-
-      {loading ? (
-        <LoadingState text="Загрузка очереди..." />
-      ) : error && (tab === "pay" ? !payouts : !activeRows.length) ? null : tab === "pay" ? (
-        <PayoutPanel payouts={payouts} mode={mode} />
-      ) : activeRows.length === 0 ? (
-        <EmptyState>
-          {search.trim().length >= 2
-            ? "По этому запросу в этой вкладке никого нет."
-            : tab === "dozhim"
-              ? "Пока нет дожима. Как только менеджер нажмёт «Дожим», клиент появится здесь."
-              : tab === "mine"
-                ? "Пока нет ваших клиентов. Когда заведёте номер сами и передадите менеджеру — он останется здесь."
-                : tab === "missed"
-                  ? "Неявок нет — хорошо."
-                  : "Нет записей на сегодня и завтра, которые нужно подтвердить."}
-        </EmptyState>
-      ) : (
-        <ul className="grid gap-3 lg:grid-cols-2">
-          {activeRows.map((item) => (
-            <WorkCard
-              key={item.id}
-              item={item}
-              today={today}
-              tomorrow={tomorrow}
-              busy={busyId === item.id}
-              onOpen={() => setOpenId(item.id)}
-              onConfirm={() => void confirmComing(item)}
+                  {mode === "owner" && row.id === "mine" ? "У оператора" : row.label}
+                  {row.id !== "pay" && (
+                    <span
+                      className={`ml-2 tabular-nums ${active ? "text-white/90" : "text-muted"}`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {!showPayouts && (
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Найти по имени или телефону"
+              className="sm:ml-auto sm:max-w-xs"
             />
-          ))}
-        </ul>
-      )}
+          )}
+        </div>
+
+        <p className="text-sm text-muted">{mode === "owner" && tab === "mine" ? "Активные заявки из раздачи и лиды в работе у оператора" : activeTab.hint}</p>
+
+        <LeadRefreshError query={{ error, updatedAt, refresh: () => setRetry((value) => value + 1) }} />
+
+        {openId ? (
+          <LeadQuickModal
+            id={openId}
+            mode={mode}
+            canAssign={canAssignLeads(user)}
+            onClose={() => setOpenId(null)}
+            onChanged={mergeItem}
+            onError={(message) => setToast({ message, tone: "error" })}
+          />
+        ) : null}
+
+        {loading ? (
+          <LoadingState text="Загрузка очереди..." />
+        ) : error && (tab === "pay" ? !payouts : !activeRows.length) ? null : tab === "pay" ? (
+          <PayoutPanel payouts={payouts} mode={mode} />
+        ) : activeRows.length === 0 ? (
+          <EmptyState>
+            {search.trim().length >= 2
+              ? "По этому запросу в этой вкладке никого нет."
+              : tab === "dozhim"
+                ? "Пока нет дожима. Как только менеджер нажмёт «Дожим», клиент появится здесь."
+                : tab === "mine"
+                  ? "Пока нет ваших клиентов. Когда заведёте номер сами и передадите менеджеру — он останется здесь."
+                  : tab === "missed"
+                    ? "Неявок нет — хорошо."
+                    : "Нет записей на сегодня и завтра, которые нужно подтвердить."}
+          </EmptyState>
+        ) : (
+          <ul className="grid gap-3 lg:grid-cols-2">
+            {activeRows.map((item) => (
+              <WorkCard
+                key={item.id}
+                item={item}
+                today={today}
+                tomorrow={tomorrow}
+                busy={busyId === item.id}
+                onOpen={() => setOpenId(item.id)}
+                onConfirm={() => void confirmComing(item)}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }
@@ -476,7 +473,8 @@ function WorkCard({
   const missed = isMissed(item, today);
   const officeToday = isOfficeToday(item, today);
 
-  let statusLabel = "Нужен дожим";
+  let statusLabel = item.followup_requested_at ? "Нужен дожим"
+    : item.assigned_manager_name ? "У менеджера" : "В работе";
   let statusClass = "bg-brand-100 text-brand-800";
   if (missed) {
     statusLabel = "Не пришёл";
@@ -564,27 +562,49 @@ function PayoutPanel({
   payouts: CallCenterPayouts | null;
   mode: "operator" | "owner";
 }) {
+  const [month, setMonth] = useState(todayIsoDate().slice(0, 7));
   if (!payouts || payouts.items.length === 0) {
     return (
       <EmptyState>
-        Пока нет начислений. Они появляются, когда после вашего дожима клиент пришёл в офис и заключил договор.
+        Пока нет начислений. Визит учитывается после отметки о явке, договор — отдельно.
       </EmptyState>
     );
   }
+
+  const rows = payouts.items.filter(row => !month || row.happened_on.startsWith(month))
+    .sort((a, b) => b.happened_on.localeCompare(a.happened_on));
+  const accrued = rows.filter(row => row.ready);
+  const sum = (list: typeof rows) => list.reduce((total, row) => total + Math.round(Number(row.amount) * 100), 0) / 100;
+  const groups = [
+    { label: "Визиты", entries: accrued.filter(row => row.kind === "pool_client") },
+    { label: "Банкротство", entries: accrued.filter(row => ["pool_contract", "bankruptcy"].includes(row.kind)) },
+    { label: "Гражданские дела", entries: accrued.filter(row => row.kind === "civil") },
+  ];
 
   return (
     <section className="rounded-xl border border-border bg-surface p-4 shadow-soft">
       <div className="flex items-baseline justify-between gap-3">
         <h2 className="text-sm font-semibold text-foreground">
-          {mode === "owner" ? "К выплате колл-центру" : "Ваши начисления"}
+          {mode === "owner" ? "Начислено колл-центру" : "Ваши начисления"}
         </h2>
-        <p className="text-base font-semibold tabular-nums text-foreground">{formatMoney(payouts.total_amount)}</p>
+        <p className="text-base font-semibold tabular-nums text-foreground">{formatMoney(sum(accrued))}</p>
       </div>
-      <p className="mt-1 text-xs text-muted">
-        Новый лид: 500 ₽ за явку при переводе на сбор и 1 000 ₽ с договора. Старый дожим: 3 000 ₽ с банкротства. Гражданское — 5%.
-      </p>
+      <div className="my-3 flex flex-wrap items-center gap-2">
+        <input aria-label="Месяц начисления" type="month" className="rounded-lg border border-border bg-surface p-2 text-sm"
+          value={month} onChange={event => setMonth(event.target.value)} />
+        <button type="button" className="link-brand text-xs" onClick={() => setMonth("")}>За всё время</button>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {groups.map(group => (
+          <div key={group.label} className="rounded-lg bg-surface-muted p-3">
+            <p className="text-xs text-muted">{group.label} · {group.entries.length}</p>
+            <p className="text-sm font-semibold tabular-nums">{formatMoney(sum(group.entries))}</p>
+          </div>
+        ))}
+      </div>
+      {!rows.length && <p className="mt-3 text-sm text-muted">За этот месяц начислений нет</p>}
       <ul className="mt-3 divide-y divide-border">
-        {payouts.items.map((item, index) => (
+        {rows.map((item, index) => (
           <li key={`${item.kind}-${item.title}-${index}`} className="flex items-baseline justify-between gap-3 py-2.5 text-sm">
             <div className="min-w-0">
               <p className="truncate font-medium text-foreground">{item.title}</p>
@@ -604,7 +624,7 @@ function PayoutPanel({
               </p>
             </div>
             <span className="shrink-0 tabular-nums font-medium text-foreground">
-              {item.ready ? formatMoney(item.amount) : "3 000 ₽ позже"}
+              {item.ready ? formatMoney(item.amount) : "Ожидается договор"}
             </span>
           </li>
         ))}

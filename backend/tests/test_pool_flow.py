@@ -76,6 +76,28 @@ def new_lead(db, operator, phone="+79280001133"):
     ))
 
 
+def test_office_visit_paid_once_before_conversion(db, team):
+    from app.services.payroll import _commissions
+
+    operator, manager, owner = team
+    lead = new_lead(db, operator)
+    leads.mark_showed(db, manager, lead.id)
+    assert leads.call_center_payouts(db, operator).total_amount == 500
+    assert leads.call_center_payouts(db, owner).total_amount == 500
+    other = staff(db, UserRole.OPERATOR, "Другой оператор", operator.organization)
+    assert leads.call_center_payouts(db, other).total_amount == 0
+    _, client = leads.create_client_from_questionnaire(
+        db, manager, lead.id, QuestionnaireCreateClientRequest(contract_date=local_today()),
+    )
+    assert leads.call_center_payouts(db, operator).total_amount == 500
+    client.engagement_stage = EngagementStage.BANKRUPTCY
+    db.commit()
+    assert leads.call_center_payouts(db, operator).total_amount == 1500
+    lines = _commissions(db, operator.organization_id, local_today().strftime("%Y-%m"),
+                         {operator.id: operator.full_name, manager.id: manager.full_name})
+    assert {line.employee_id: line.accrued for line in lines} == {manager.id: 9000, operator.id: 1500}
+
+
 def expire(db, item):
     item.pool_assigned_at = datetime.now(timezone.utc) - timedelta(minutes=21)
     db.commit()
@@ -346,3 +368,11 @@ def test_legacy_non_pool_fee(db, team):
     db.commit()
     payout = leads.call_center_payouts(db, operator)
     assert payout.total_amount == 3000 and payout.items[0].kind == "bankruptcy"
+    from app.services.manager_first_commissions import office_manager_commission
+
+    client = db.scalar(select(Client).where(Client.brought_by_id == operator.id))
+    for day, manager_fee, operator_fee in [(15, 7000, 3000), (16, 9000, 1000)]:
+        client.contract_date = date(2026, 12, day)
+        db.commit()
+        assert office_manager_commission(client) == manager_fee
+        assert leads.call_center_payouts(db, operator).total_amount == operator_fee

@@ -147,7 +147,7 @@ export function LeadPanel({
       {item.showed_at ? (
         <p className="rounded-lg bg-surface-muted/70 px-3 py-2 text-xs leading-snug text-foreground">
           {item.brought_by_id
-            ? "Пришёл после дожима. С договора колл-центру 3 000 ₽, менеджеру 7 000 ₽."
+            ? "Визит после дожима отмечен. Начисления за визит и договор учитываются отдельно."
             : "Пришёл с первой даты без подтверждения. Менеджеру 10 000 ₽."}
         </p>
       ) : item.appointment_confirmed_at ? (

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session, defer, joinedload, selectinload, with_expres
 
 from app.core.time import local_day_bounds, local_now, local_today, to_local_date
 from app.models.client import (
-    CALL_CENTER_BROUGHT_FEE,
+    CALL_CENTER_RATES_FROM,
+    call_center_contract_fee,
     CALL_CENTER_POOL_CLIENT_FEE,
     CALL_CENTER_POOL_CONTRACT_FEE,
     CIVIL_CALL_CENTER_SHARE,
@@ -88,6 +89,7 @@ from app.services.notifications import (
     notify_office_about_agent_lead,
     preview,
 )
+from app.services.operator_visits import credited_visits
 from app.services.questionnaire_defaults import empty_assets, empty_debts, empty_documents
 from app.services.validation import FULL_NAME_RE, validate_full_name, validate_phone_required
 
@@ -583,7 +585,7 @@ def _ensure_operator(user: User) -> None:
 
 
 def _remember_operator(item: ClientQuestionnaire, user: User) -> None:
-    """Признак 3 000 ₽ остаётся у колл-центра, даже если явку поправил руководитель."""
+    """Сохраняем оператора, даже если явку поправил руководитель."""
     if user.role == UserRole.OPERATOR:
         item.followup_by_id = user.id
         return
@@ -1745,6 +1747,8 @@ def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuesti
     )
     if item.appointment_confirmed_at is not None or (item.no_show_count or 0) > 0:
         item.brought_by_id = item.followup_by_id
+    if item.pool_intake and not item.brought_by_id and item.created_by and item.created_by.role == UserRole.OPERATOR:
+        item.brought_by_id = item.created_by_id
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
@@ -1802,7 +1806,7 @@ def rebook_visit(
 
 
 def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
-    """Явка и договор в раздаче — разные события. Старые лиды — по прежнему правилу."""
+    """Визит начисляется отдельно, даже если договор пока не оформлен."""
     _ensure_operator(user)
     own_only = user.role == UserRole.OPERATOR
     client_filters = [
@@ -1834,6 +1838,11 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
         )
     )
     operator_ids = {client.brought_by_id for client in clients} | {case.brought_by_id for case in cases}
+    visits = [
+        visit for visit in credited_visits(db, user.organization_id)
+        if not own_only or visit.brought_by_id == user.id
+    ]
+    operator_ids.update(visit.brought_by_id for visit in visits)
     operator_ids.discard(None)
     operator_names = {
         row.id: row.full_name
@@ -1855,11 +1864,18 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
     }
     items: list[CallCenterPayoutItem] = []
     total = Decimal("0.00")
+    for visit in visits:
+        total += CALL_CENTER_POOL_CLIENT_FEE
+        items.append(CallCenterPayoutItem(
+            kind="pool_client", title=visit.full_name or visit.phone,
+            happened_on=to_local_date(visit.showed_at), amount=CALL_CENTER_POOL_CLIENT_FEE,
+            ready=True, operator_name=operator_names.get(visit.brought_by_id),
+        ))
     for client in clients:
         operator_name = operator_names.get(client.brought_by_id)
         events = pool_events.get(client.id)
         if events is not None:
-            if events.showed_at is not None:
+            if events.showed_at is not None and to_local_date(events.showed_at) < CALL_CENTER_RATES_FROM:
                 total += CALL_CENTER_POOL_CLIENT_FEE
                 items.append(
                     CallCenterPayoutItem(
@@ -1886,13 +1902,13 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
             continue
         ready = client.engagement_stage == EngagementStage.BANKRUPTCY
         if ready:
-            total += CALL_CENTER_BROUGHT_FEE
+            total += call_center_contract_fee(client.contract_date)
         items.append(
             CallCenterPayoutItem(
                 kind="bankruptcy" if ready else "waiting",
                 title=client.full_name,
                 happened_on=client.contract_date,
-                amount=CALL_CENTER_BROUGHT_FEE,
+                amount=call_center_contract_fee(client.contract_date) if ready else CALL_CENTER_POOL_CONTRACT_FEE,
                 ready=ready,
                 operator_name=operator_name,
             )

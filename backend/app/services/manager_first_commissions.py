@@ -14,9 +14,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.client import (
-    CALL_CENTER_BROUGHT_FEE,
+    call_center_contract_fee,
     MANAGER_COMMISSION_FOR_AGENT_CLIENT,
-    MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT,
     MANAGER_FIRST_COMMISSION_SINCE,
     MANAGER_FIRST_PAYMENT_COMMISSION,
     Client,
@@ -55,9 +54,9 @@ def contract_client_filters(organization_id: UUID) -> tuple:
 
 
 def office_manager_commission(client: Client) -> Decimal:
-    """Свои 10 000 ₽. Если в офис довела колл-центр — менеджеру 7 000 ₽."""
+    """Доля менеджера по ставке на дату договора."""
     if getattr(client, "brought_by_id", None) is not None:
-        return MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+        return MANAGER_FIRST_PAYMENT_COMMISSION - call_center_contract_fee(client.contract_date)
     return MANAGER_FIRST_PAYMENT_COMMISSION
 
 
@@ -103,8 +102,8 @@ def get_manager_first_commissions_overview(
     )
 
     office_outstanding_flags = list(
-        db.scalars(
-            select(Client.brought_by_id).where(
+        db.execute(
+            select(Client.brought_by_id, Client.contract_date).where(
                 *base_filters,
                 Client.source_agent_id.is_(None),
                 Client.contract_date >= MANAGER_FIRST_COMMISSION_SINCE,
@@ -143,10 +142,10 @@ def get_manager_first_commissions_overview(
 
     outstanding_to_pay = sum(
         (
-            MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+            MANAGER_FIRST_PAYMENT_COMMISSION - call_center_contract_fee(contract_date)
             if brought_by_id is not None
             else MANAGER_FIRST_PAYMENT_COMMISSION
-            for brought_by_id in office_outstanding_flags
+            for brought_by_id, contract_date in office_outstanding_flags
         ),
         Decimal("0.00"),
     ) + MANAGER_COMMISSION_FOR_AGENT_CLIENT * agent_outstanding_count
@@ -188,7 +187,7 @@ def get_manager_first_commissions_overview(
             client,
             office_manager_commission(client),
             None,
-            call_center_fee=CALL_CENTER_BROUGHT_FEE if brought else None,
+            call_center_fee=call_center_contract_fee(client.contract_date) if brought else None,
         )
     for client, first_payment_date in agent_rows:
         add_item(client, MANAGER_COMMISSION_FOR_AGENT_CLIENT, first_payment_date)

@@ -12,7 +12,8 @@ from app.core.time import local_today, to_local_date
 from app.models import AgentAward, CivilCase, Client, ClientQuestionnaire, ExpensePayment, OperatingExpense, User
 from app.models.client import (
     AGENT_COMMISSION,
-    CALL_CENTER_BROUGHT_FEE,
+    CALL_CENTER_RATES_FROM,
+    call_center_contract_fee,
     CALL_CENTER_POOL_CLIENT_FEE,
     CALL_CENTER_POOL_CONTRACT_FEE,
     CIVIL_CALL_CENTER_SHARE,
@@ -23,6 +24,7 @@ from app.models.enums import ClientStatus, EngagementStage, ExpenseCategory, Exp
 from app.models.payroll import PayrollCoverage, PayrollEntry
 from app.schemas.finance_plan import Payroll, SalaryLine
 from app.services.civil_case_shares import share_lines
+from app.services.operator_visits import credited_visits
 from app.services.expense_totals import expense_plan
 from app.services.manager_first_commissions import first_payment_dates_subquery, office_manager_commission
 from app.services.phone import month_bounds
@@ -86,6 +88,10 @@ def _commissions(db: Session, org: UUID, month: str, names: dict[UUID, str]) -> 
         if paid:
             rows[key].paid += amount
 
+    if end >= CALL_CENTER_RATES_FROM:
+        for visit in credited_visits(db, org):
+            if start <= to_local_date(visit.showed_at) <= end:
+                add(OPERATOR, visit.brought_by_id, CALL_CENTER_POOL_CLIENT_FEE)
     first = first_payment_dates_subquery()
     # У сводки колл-центра нет id получателя: группировка по ФИО смешала бы тёзок.
     pool = select(
@@ -111,12 +117,12 @@ def _commissions(db: Session, org: UUID, month: str, names: dict[UUID, str]) -> 
         contract = client.engagement_stage == EngagementStage.BANKRUPTCY
         if client.brought_by_id:
             if from_pool:
-                if showed and start <= to_local_date(showed) <= end:
+                if showed and start <= to_local_date(showed) <= end and to_local_date(showed) < CALL_CENTER_RATES_FROM:
                     add(OPERATOR, client.brought_by_id, CALL_CENTER_POOL_CLIENT_FEE)
                 if contract and start <= (signed or client.contract_date) <= end:
                     add(OPERATOR, client.brought_by_id, CALL_CENTER_POOL_CONTRACT_FEE)
             elif contract and start <= client.contract_date <= end:
-                add(OPERATOR, client.brought_by_id, CALL_CENTER_BROUGHT_FEE)
+                add(OPERATOR, client.brought_by_id, call_center_contract_fee(client.contract_date))
         earned = first_paid if client.source_agent_id else client.contract_date
         if not contract or not earned or not max(start, MANAGER_FIRST_COMMISSION_SINCE) <= earned <= end:
             continue

@@ -166,14 +166,14 @@ def test_commission_sources_and_operator(ledger):
     payroll = plan.period.payroll
     assert plan.period.receipts == 1800 and plan.previous.payroll.commissions == 0
     assert {row.source: row.accrued for row in payroll.lines} == {
-        "operator": 3500, "manager": 12000, "agent": 5000, "civil": 4000,
+        "operator": 1500, "manager": 14000, "agent": 5000, "civil": 4000,
     }
     assert payroll.paid == 4000
     for paid in (True, False):
-        payload = {"month": MONTH, "employee_id": str(owner.id), "amount": 3500, "paid": paid}
+        payload = {"month": MONTH, "employee_id": str(owner.id), "amount": 1500, "paid": paid}
         assert api.put(URL + "/operator", json=payload).status_code == 204
         changed = finance_plan(db, owner, MONTH).period
-        assert changed.payroll.paid == (7500 if paid else 4000)
+        assert changed.payroll.paid == (5500 if paid else 4000)
         assert changed.free == plan.period.free
 
 

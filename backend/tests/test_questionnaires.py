@@ -1067,7 +1067,15 @@ class TestLeadPipeline:
         amounts = [row.amount for group in overview.managers for row in group.clients]
         assert MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT in amounts
         assert amounts[0] == MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
-        assert overview.managers[0].clients[0].call_center_fee == Decimal("3000.00")
+        assert overview.managers[0].clients[0].call_center_fee == Decimal("1000.00")
+        assert amounts[0] == 9000
+        from app.services.questionnaires import call_center_payouts
+        from app.services.payroll import _commissions
+
+        assert call_center_payouts(db, operator).total_amount == 1500
+        lines = _commissions(db, operator.organization_id, local_today().strftime("%Y-%m"),
+                             {operator.id: operator.full_name, manager.id: manager.full_name})
+        assert {line.employee_id: line.accrued for line in lines} == {manager.id: 9000, operator.id: 1500}
 
     def test_owner_confirm_keeps_call_center_credit(self, db):
         operator = _org_user(db, role=UserRole.OPERATOR, email="own-op@test.local", full_name="Оператор")
@@ -1103,8 +1111,9 @@ class TestLeadPipeline:
         assert item.brought_by_id == operator.id
         from app.services.questionnaires import call_center_payouts
 
-        assert call_center_payouts(db, owner).total_amount == Decimal("0.00")
-        assert call_center_payouts(db, operator).items == []
+        assert call_center_payouts(db, owner).total_amount == 500
+        mark_showed(db, owner, item.id)
+        assert call_center_payouts(db, operator).total_amount == 500
         with pytest.raises(HTTPException) as denied:
             confirm_visit(db, manager, item.id)
         assert denied.value.status_code == 403

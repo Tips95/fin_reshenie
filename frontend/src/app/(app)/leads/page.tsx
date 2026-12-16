@@ -13,6 +13,7 @@ import { fieldClass } from "@/modules/questionnaires/form-ui";
 import { LeadPoolQueue } from "@/modules/questionnaires/LeadPoolQueue";
 import { LeadVisitModal } from "@/modules/questionnaires/LeadVisitModal";
 import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
+import { SalesNav } from "@/modules/questionnaires/SalesNav";
 import { notifyLeadChange } from "@/modules/questionnaires/useLeadPool";
 
 function personLabel(person: LeadManagerOption): string {
@@ -283,6 +284,7 @@ export default function LeadsPage() {
           </div>
         </Modal>
       ) : null}
+      <SalesNav active="incoming" />
       <PageHeader title="Входящие" subtitle={subtitle} />
       <LeadPoolQueue
         actions={(lead) => (

@@ -447,11 +447,11 @@ function Forecasts({ plan, save, error }: ReportProps) {
   );
 }
 
-export function useFinancePlan(summary: DashboardSummary | null) {
+export function useFinancePlan(summary: DashboardSummary | string | null) {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const month = summary?.period_month ?? "";
+  const month = typeof summary === "string" ? summary : summary?.period_month ?? "";
   const url = `${ROOT}?month=${encodeURIComponent(month)}`;
 
   useEffect(() => {

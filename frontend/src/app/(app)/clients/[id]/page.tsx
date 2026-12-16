@@ -26,10 +26,9 @@ import {
   StatCard,
   Toast,
 } from "@/components/ui";
-import { ApiRequestError, auditApi, clientsApi, documentCollectionApi, exportsApi, installmentApi, mandatoryPaymentsApi, paymentsApi, questionnairesApi, scheduleApi, usersApi } from "@/lib/api-client";
+import { ApiRequestError, clientsApi, documentCollectionApi, exportsApi, installmentApi, mandatoryPaymentsApi, paymentsApi, questionnairesApi, scheduleApi, usersApi } from "@/lib/api-client";
 import { sanitizeClientListReturnHref } from "@/lib/client-list-filters";
 import {
-  auditFieldLabel,
   collectionCallResultLabel,
   contractStaffLabel,
   effectiveDueDate,
@@ -51,7 +50,6 @@ import {
   validatePositiveAmount,
 } from "@/lib/validation";
 import type {
-  AuditLogEntry,
   ClientBrief,
   ClientDetail,
   ClientStatus,
@@ -83,7 +81,18 @@ import { PaymentForm, usePaymentSubmission } from "./PaymentForm";
 import { paymentMethods } from "@/lib/format";
 import { ContractNumber } from "@/modules/workspace/ContractNumber";
 
-type ClientCardTab = "overview" | "payments" | "documents" | "journal";
+import dynamic from "next/dynamic";
+import { ClientSummary } from "./ClientSummary";
+import type { ScheduleEditorState } from "./SchedulePaymentModal";
+
+const SchedulePaymentModal = dynamic(() => import("./SchedulePaymentModal").then(mod => mod.SchedulePaymentModal), {
+  loading: () => <LoadingState text="Загрузка редактора…" />,
+});
+const ClientHistory = dynamic(() => import("./ClientHistory").then(mod => mod.ClientHistory), {
+  loading: () => <LoadingState text="Загрузка истории…" />,
+});
+
+type ClientCardTab = "overview" | "contract" | "payments" | "documents" | "journal";
 
 const CLIENT_SECTION_CLASS = "client-section-anchor";
 const MIN_DEBT_AMOUNT = 300000;
@@ -115,7 +124,7 @@ type ToastState = {
 
 function managerCommissionLabel(client: ClientBrief | ClientDetail | null): string {
   if (client && "source_agent_id" in client && client.source_agent_id) return "5 000 ₽";
-  if (client && "brought_by_id" in client && client.brought_by_id) return "7 000 ₽";
+  if (client && "brought_by_id" in client && client.brought_by_id) return client.contract_date && client.contract_date < "2026-12-16" ? "7 000 ₽" : "9 000 ₽";
   return "10 000 ₽";
 }
 
@@ -273,308 +282,6 @@ function mandatoryTypeHint(type: string): string {
   return "Укажите плановую сумму вручную";
 }
 
-type ScheduleEditorState = {
-  mode: "edit" | "create";
-  itemId: string | null;
-  monthNumber: number;
-  paidAmount: number;
-  amount: string;
-  dueDate: string;
-  redistribute: boolean;
-};
-
-type SchedulePreviewRow = {
-  id: string;
-  monthNumber: number;
-  dueDate: string;
-  amountCents: number;
-  dateChanged: boolean;
-  amountChanged: boolean;
-};
-
-function toCents(value: string | number): number {
-  const amount = typeof value === "string" ? Number(value) : value;
-  if (!Number.isFinite(amount)) return 0;
-  return Math.round(amount * 100);
-}
-
-function sumCents(values: Map<string, number>): number {
-  let total = 0;
-  values.forEach((value) => {
-    total += value;
-  });
-  return total;
-}
-
-function formatPreviewMoney(cents: number): string {
-  if (cents % 100 === 0) return formatMoney(cents / 100);
-  return new Intl.NumberFormat("ru-RU", {
-    style: "currency",
-    currency: "RUB",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(cents / 100);
-}
-
-function previewScheduleEdit(
-  schedule: PaymentScheduleItem[],
-  item: PaymentScheduleItem,
-  nextAmount: string,
-  nextDate: string,
-  redistribute: boolean,
-): { rows: SchedulePreviewRow[]; error: string | null; totalCents: number; nextTotalCents: number } {
-  const ordered = [...schedule].sort((a, b) => a.month_number - b.month_number);
-  const original = new Map(ordered.map((row) => [row.id, toCents(row.planned_amount)]));
-  const totalCents = sumCents(original);
-  const amountCents = toCents(nextAmount);
-  if (!nextAmount.trim() || amountCents <= 0) {
-    return { rows: [], error: "Укажите сумму больше нуля", totalCents, nextTotalCents: totalCents };
-  }
-  if (amountCents < toCents(item.paid_amount)) {
-    return {
-      rows: [],
-      error: "Сумма не может быть меньше уже оплаченного",
-      totalCents,
-      nextTotalCents: totalCents,
-    };
-  }
-  if (!nextDate) {
-    return { rows: [], error: "Укажите дату платежа", totalCents, nextTotalCents: totalCents };
-  }
-
-  const amounts = new Map(original);
-  const dates = new Map(ordered.map((row) => [row.id, row.due_date]));
-  amounts.set(item.id, amountCents);
-  if (nextDate !== item.due_date) {
-    dates.set(item.id, nextDate);
-    let cursor = nextDate;
-    for (const row of ordered) {
-      if (row.month_number <= item.month_number) continue;
-      cursor = addOneMonth(cursor);
-      dates.set(row.id, cursor);
-    }
-  }
-
-  if (redistribute) {
-    const following = ordered.filter((row) => row.month_number > item.month_number);
-    const lockedIds = new Set(
-      following
-        .filter(
-          (row) => toCents(row.paid_amount) >= toCents(row.planned_amount) && toCents(row.planned_amount) > 0,
-        )
-        .map((row) => row.id),
-    );
-    const adjustable = following.filter((row) => !lockedIds.has(row.id));
-    if (adjustable.length === 0) {
-      return {
-        rows: [],
-        error: "Нет следующих платежей, которые можно пересчитать",
-        totalCents,
-        nextTotalCents: totalCents,
-      };
-    }
-    let fixed = amountCents;
-    for (const row of ordered) {
-      if (row.id === item.id) continue;
-      if (row.month_number < item.month_number || lockedIds.has(row.id)) {
-        fixed += original.get(row.id) ?? 0;
-      }
-    }
-    const pool = totalCents - fixed;
-    const floors = adjustable.map((row) => toCents(row.paid_amount));
-    const floorSum = floors.reduce((sum, value) => sum + value, 0);
-    if (pool < floorSum) {
-      return {
-        rows: [],
-        error: "Сумма слишком большая: на следующие платежи уже оплачено больше, чем останется",
-        totalCents,
-        nextTotalCents: totalCents,
-      };
-    }
-    const extra = pool - floorSum;
-    const each = Math.floor(extra / adjustable.length);
-    const leftover = extra - each * adjustable.length;
-    for (let index = 0; index < adjustable.length; index += 1) {
-      const row = adjustable[index];
-      const share = each + (index === adjustable.length - 1 ? leftover : 0);
-      const next = floors[index] + share;
-      if (next <= 0) {
-        return {
-          rows: [],
-          error: "Нельзя перераспределить: на следующий платёж не остаётся суммы",
-          totalCents,
-          nextTotalCents: totalCents,
-        };
-      }
-      amounts.set(row.id, next);
-    }
-  }
-
-  const rows: SchedulePreviewRow[] = [];
-  for (const row of ordered) {
-    if (row.month_number < item.month_number) continue;
-    const dueDate = dates.get(row.id) ?? row.due_date;
-    const amount = amounts.get(row.id) ?? 0;
-    const dateChanged = dueDate !== row.due_date;
-    const amountChanged = amount !== (original.get(row.id) ?? amount);
-    if (row.id === item.id || dateChanged || amountChanged) {
-      rows.push({
-        id: row.id,
-        monthNumber: row.month_number,
-        dueDate,
-        amountCents: amount,
-        dateChanged,
-        amountChanged,
-      });
-    }
-  }
-  const nextTotalCents = sumCents(amounts);
-  return { rows, error: null, totalCents, nextTotalCents };
-}
-
-function SchedulePaymentModal({
-  editor,
-  schedule,
-  saving,
-  error,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  editor: ScheduleEditorState;
-  schedule: PaymentScheduleItem[];
-  saving: boolean;
-  error: string | null;
-  onChange: (next: ScheduleEditorState) => void;
-  onClose: () => void;
-  onSubmit: () => void;
-}) {
-  const edited = editor.itemId ? (schedule.find((row) => row.id === editor.itemId) ?? null) : null;
-  const laterAdjustable =
-    editor.mode === "edit" &&
-    schedule.some(
-      (row) =>
-        row.month_number > editor.monthNumber &&
-        toCents(row.paid_amount) < toCents(row.planned_amount),
-    );
-  const preview =
-    editor.mode === "edit" && edited
-      ? previewScheduleEdit(
-          schedule,
-          edited,
-          editor.amount,
-          editor.dueDate,
-          editor.redistribute && laterAdjustable,
-        )
-      : null;
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={editor.mode === "create" ? "Новый платёж" : `Платёж · ${editor.monthNumber} месяц`}
-      description={
-        editor.mode === "create"
-          ? "Платёж добавится следующим в графике"
-          : "После сохранения следующие даты сразу перестроятся по порядку"
-      }
-    >
-      <form
-        className="space-y-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!preview?.error) onSubmit();
-        }}
-      >
-        <FormField label="Сумма, ₽">
-          <AmountInput
-            autoFocus
-            value={editor.amount}
-            onValueChange={(amount) => onChange({ ...editor, amount })}
-          />
-        </FormField>
-        {editor.mode === "edit" && editor.paidAmount > 0 ? (
-          <p className="text-xs text-muted">
-            Уже оплачено {formatMoney(editor.paidAmount)}. Новая сумма не может быть меньше.
-          </p>
-        ) : null}
-        <FormField label="Плановая дата оплаты">
-          <Input
-            type="date"
-            value={editor.dueDate}
-            onChange={(event) => onChange({ ...editor, dueDate: event.target.value })}
-          />
-        </FormField>
-        {edited && editor.dueDate && editor.dueDate !== edited.due_date ? (
-          <p className="text-xs text-muted">
-            Следующие месяцы сдвинутся по порядку: каждый следующий — на 30-е число.
-          </p>
-        ) : null}
-        {laterAdjustable ? (
-          <label className="flex items-start gap-2 rounded-md border border-border bg-surface-muted px-3 py-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={editor.redistribute}
-              onChange={(event) => onChange({ ...editor, redistribute: event.target.checked })}
-            />
-            <span>
-              Перераспределить равномерно оставшиеся суммы
-              <span className="mt-0.5 block text-xs text-muted">
-                При изменении платежа оставшиеся суммы пересчитаются поровну, сумма договора сохранится.
-              </span>
-            </span>
-          </label>
-        ) : null}
-        {preview?.error ? <p className="alert-danger">{preview.error}</p> : null}
-        {preview && !preview.error && preview.rows.some((row) => row.dateChanged || row.amountChanged) ? (
-          <div className="overflow-hidden rounded-md border border-border">
-            <p className="border-b border-border px-3 py-2 text-xs text-muted">
-              Как станет график
-              {editor.redistribute
-                ? ` · договор ${formatPreviewMoney(preview.totalCents)}`
-                : preview.nextTotalCents !== preview.totalCents
-                  ? ` · договор станет ${formatPreviewMoney(preview.nextTotalCents)}`
-                  : ""}
-            </p>
-            <ul>
-              {preview.rows.map((row) => (
-                <li
-                  key={row.id}
-                  className="flex items-center justify-between gap-3 border-b border-border px-3 py-1.5 text-sm last:border-b-0"
-                >
-                  <span className="w-14 text-muted">{row.monthNumber} мес.</span>
-                  <span className={row.dateChanged ? "font-medium text-foreground" : "text-muted"}>
-                    {formatDate(row.dueDate)}
-                  </span>
-                  <span
-                    className={
-                      row.amountChanged
-                        ? "font-medium tabular-nums text-foreground"
-                        : "tabular-nums text-muted"
-                    }
-                  >
-                    {formatPreviewMoney(row.amountCents)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        {error ? <p className="alert-danger">{error}</p> : null}
-        <div className="flex flex-wrap gap-2 pt-1">
-          <Button type="submit" disabled={saving || Boolean(preview?.error)}>
-            {saving ? "Сохранение..." : "Сохранить"}
-          </Button>
-          <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
-            Отмена
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
 export default function ClientDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -622,7 +329,6 @@ export default function ClientDetailPage() {
   const [scheduleEditorError, setScheduleEditorError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
   const [exporting, setExporting] = useState(false);
   const [questionnaireId, setQuestionnaireId] = useState<string | null>(null);
   const [questionnaireOpening, setQuestionnaireOpening] = useState(false);
@@ -662,14 +368,22 @@ export default function ClientDetailPage() {
   );
   const [archivingClient, setArchivingClient] = useState(false);
   const paymentBusy = paymentSaving || Boolean(deletingId || savingPaymentDateId) || refreshing || archivingClient;
-  const [activeTab, setActiveTab] = useState<ClientCardTab>("overview");
+  const [activeTab, setTab] = useState<ClientCardTab>("overview");
+  function setActiveTab(tab: ClientCardTab) {
+    setTab(tab);
+    if (tab === "payments") setScheduleOpen(true);
+    const url = new URL(window.location.href);
+    if (tab === "overview") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    window.history.replaceState(null, "", url);
+  }
   useEffect(() => {
     const tab = new URLSearchParams(window.location.search).get("tab");
-    if (tab === "overview" || tab === "payments" || tab === "documents" || tab === "journal") {
-      setActiveTab(tab);
+    if (tab === "contract" || tab === "payments" || tab === "documents" || tab === "journal") {
+      setTab(tab);
       if (tab === "payments") setScheduleOpen(true);
-    }
-  }, []);
+    } else setTab("overview");
+  }, [params.id]);
   const [tariffOpen, setTariffOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [claimModalOpen, setClaimModalOpen] = useState(false);
@@ -753,17 +467,6 @@ export default function ClientDetailPage() {
       setRefreshing(false);
     }
   }, [fetchClient, showToast]);
-
-  useEffect(() => {
-    if (!client?.id || user?.role === "call_center") {
-      setAuditEntries([]);
-      return;
-    }
-    auditApi
-      .list({ client_id: client.id, limit: 50 })
-      .then(setAuditEntries)
-      .catch(() => setAuditEntries([]));
-  }, [client?.id, user?.role]);
 
   useEffect(() => {
     if (user?.role === "owner") {
@@ -2012,6 +1715,7 @@ export default function ClientDetailPage() {
   const clientTabs: Array<{ id: ClientCardTab; label: string }> = [
     { id: "overview", label: "Обзор" },
   ];
+  if (canEditClient) clientTabs.push({ id: "contract", label: "Данные и договор" });
   if (detail && isBankruptcy) {
     clientTabs.push({ id: "payments", label: "Платежи" });
   }
@@ -2019,7 +1723,7 @@ export default function ClientDetailPage() {
     clientTabs.push({ id: "documents", label: "Документы" });
   }
   if (canEditClient && detail) {
-    clientTabs.push({ id: "journal", label: "Журнал" });
+    clientTabs.push({ id: "journal", label: "История" });
   }
   const effectiveTab = clientTabs.some((tab) => tab.id === activeTab) ? activeTab : "overview";
 
@@ -2035,14 +1739,10 @@ export default function ClientDetailPage() {
     return sum + (payment.is_refund ? -Number(payment.amount) : Number(payment.amount));
   }, 0);
   const remainder = contractTotal - paidTotal;
-  const collectedTotal = (detail?.payments ?? []).reduce((sum, payment) => {
-    const signed = payment.is_refund ? -Number(payment.amount) : Number(payment.amount);
-    return sum + signed;
-  }, 0);
   const mandatoryPaidTotal = mandatory
     .filter((item) => item.is_applicable)
     .reduce((sum, item) => sum + Number(item.paid_amount), 0);
-  const clientProfit = collectedTotal - mandatoryPaidTotal;
+  const clientProfit = paidTotal - mandatoryPaidTotal;
   const scheduleDraftDirty = canEditSchedule && isScheduleDraftDirty(scheduleDraft, schedule);
   const whatsappUrl = phoneToWhatsAppWebUrl(client.phone);
   const applicableMandatory = mandatory.filter((item) => item.is_applicable);
@@ -2361,10 +2061,8 @@ export default function ClientDetailPage() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => {
-                setActiveTab(tab.id);
-                if (tab.id === "payments") setScheduleOpen(true);
-              }}
+              aria-pressed={effectiveTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
               className={effectiveTab === tab.id ? "tab-pill-active" : "tab-pill-inactive"}
             >
               {tab.label}
@@ -2372,6 +2070,19 @@ export default function ClientDetailPage() {
           ))}
         </div>
       ) : null}
+
+      {effectiveTab === "overview" && (
+        <ClientSummary
+          client={client}
+          manager={!client.assigned_manager_id ? "Не назначен" : client.assigned_manager_id === user?.id
+            ? user.full_name : managers.find(person => person.id === client.assigned_manager_id)?.full_name}
+          collection={!isBankruptcy && canViewClientFinances ? docCollection : null}
+          onDocuments={clientTabs.some(tab => tab.id === "documents") ? () => setActiveTab("documents") : undefined}
+          onPayments={isBankruptcy && detail ? () => setActiveTab("payments") : undefined}
+          overdue={overdueScheduleItems.length}
+          note={canEditClient ? detail?.latest_manager_note : null}
+        />
+      )}
 
       {effectiveTab === "overview" && detail && isBankruptcy ? (
         <Card className="p-2.5">
@@ -2404,7 +2115,7 @@ export default function ClientDetailPage() {
               <>
                 <div>
                   <p className="type-caption">Получено</p>
-                  <p className="field-value">{formatMoney(collectedTotal)}</p>
+                  <p className="field-value">{formatMoney(paidTotal)}</p>
                 </div>
                 <div>
                   <p className="type-caption">Прибыль</p>
@@ -2438,31 +2149,7 @@ export default function ClientDetailPage() {
         </Card>
       ) : null}
 
-      {effectiveTab === "overview" && user?.role === "call_center" ? (
-        <Card>
-          <SectionTitle title="Клиент" description="Контакты для сбора документов" />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <p className="type-caption">ФИО</p>
-              <p className="field-value">{client.full_name}</p>
-            </div>
-            <div>
-              <p className="type-caption">Телефон</p>
-              <p className="field-value">{client.phone}</p>
-            </div>
-            <div>
-              <p className="type-caption">Дата</p>
-              <p className="field-value">{formatDate(client.contract_date)}</p>
-            </div>
-            <div>
-              <p className="type-caption">Этап</p>
-              <p className="field-value">{engagementStageLabel(client.engagement_stage)}</p>
-            </div>
-          </div>
-        </Card>
-      ) : null}
-
-      {effectiveTab === "overview" && canEditClient ? (
+      {effectiveTab === "contract" && canEditClient ? (
         <Card
           id="section-client"
           className={cn(CLIENT_SECTION_CLASS, "border-t-4 border-t-chrome")}
@@ -2543,16 +2230,6 @@ export default function ClientDetailPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="field-value">{client.phone}</p>
-                    {whatsappUrl ? (
-                      <a
-                        href={whatsappUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs font-medium text-[#128C7E] hover:underline"
-                      >
-                        Открыть WhatsApp
-                      </a>
-                    ) : null}
                   </div>
                   <Button
                     type="button"
@@ -2957,32 +2634,6 @@ export default function ClientDetailPage() {
             </>
           )}
         </Card>
-      ) : null}
-
-      {effectiveTab === "overview" && detail && !isBankruptcy ? (
-        <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="Дата договора" value={formatDate(client.contract_date)} tone="brand" />
-          <StatCard label="Статус" value={statusLabel(client.status)} tone="default" />
-          <StatCard
-            label="Услуга"
-            value={engagementStageLabel(client.engagement_stage)}
-            tone="warning"
-          />
-          {docCollection ? (
-            <>
-              <StatCard
-                label="К оплате"
-                value={formatMoney(docCollection.total_amount)}
-                tone="success"
-              />
-              <StatCard
-                label="Сбор"
-                value={documentCollectionStatusLabel(docCollection.status)}
-                tone={docCollection.status === "paid" ? "success" : "warning"}
-              />
-            </>
-          ) : null}
-        </div>
       ) : null}
 
       {effectiveTab === "documents" && detail && isBankruptcy && canManageMandatory ? (
@@ -4201,70 +3852,9 @@ export default function ClientDetailPage() {
         </>
       ) : null}
 
-      {effectiveTab === "journal" && canEditClient ? (
-            <CollapsibleCard
-              title="История изменений"
-              description="Карточка, график платежей и договор. Видно, кто и когда менял — в том числе коллектор."
-              defaultOpen
-              badge={
-                auditEntries.length > 0 ? (
-                  <Badge tone="default">{auditEntries.length}</Badge>
-                ) : undefined
-              }
-            >
-              {auditEntries.length === 0 ? (
-                <EmptyState>Изменений пока нет</EmptyState>
-              ) : (
-                <div className="space-y-3">
-                  {auditEntries.map((entry) => (
-                    <div key={entry.id} className="history-item">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge
-                            tone={
-                              entry.action === "create"
-                                ? "success"
-                                : entry.action === "delete"
-                                  ? "danger"
-                                  : "warning"
-                            }
-                          >
-                            {statusLabel(entry.action)}
-                          </Badge>
-                          {entry.entity_label ? (
-                            <span className="text-sm font-semibold text-foreground">
-                              {entry.entity_label}
-                            </span>
-                          ) : null}
-                          {entry.field_name && (
-                            <span className="text-sm font-medium text-foreground">
-                              {auditFieldLabel(entry.field_name)}
-                            </span>
-                          )}
-                        </div>
-                        {entry.field_name && (
-                          <p className="mt-1 text-sm text-muted">
-                            {entry.old_value ?? "—"} → {entry.new_value ?? "—"}
-                          </p>
-                        )}
-                        <p className="mt-1 text-xs text-muted">
-                          {entry.changed_by_name ?? "Пользователь"} ·{" "}
-                          {new Intl.DateTimeFormat("ru-RU", {
-                            day: "2-digit",
-                            month: "2-digit",
-                            year: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            timeZone: "Europe/Moscow",
-                          }).format(new Date(entry.changed_at))}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CollapsibleCard>
-      ) : null}
+      {effectiveTab === "journal" && canEditClient && detail && (
+        <ClientHistory key={client.id} clientId={client.id} />
+      )}
 
       {showMobilePayCta ? (
         <div className="mobile-pay-cta">

@@ -85,13 +85,10 @@ class TestManagerFirstCommissionsOverview:
         db = MagicMock()
         month_clients = MagicMock()
         month_clients.unique.return_value = [client_a, client_b, client_c]
-        db.scalars.side_effect = [
-            month_clients,
-            [None, None, None],
-        ]
+        db.scalars.return_value = month_clients
         no_agent_rows = MagicMock()
         no_agent_rows.unique.return_value = []
-        db.execute.return_value = no_agent_rows
+        db.execute.side_effect = [[(None, date(2026, 10, 5))] * 3, no_agent_rows]
         db.scalar.return_value = 0
 
         overview = get_manager_first_commissions_overview(db, make_user(), month="2026-10")
@@ -125,10 +122,10 @@ class TestManagerFirstCommissionsOverview:
         month_clients.unique.return_value = []
 
         db = MagicMock()
-        db.scalars.side_effect = [month_clients, []]
+        db.scalars.return_value = month_clients
         no_agent_rows = MagicMock()
         no_agent_rows.unique.return_value = []
-        db.execute.return_value = no_agent_rows
+        db.execute.side_effect = [[], no_agent_rows]
         db.scalar.return_value = 0
 
         overview = get_manager_first_commissions_overview(db, make_user(), month="2026-10")

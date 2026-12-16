@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 
 import {
   Badge,
@@ -15,17 +16,14 @@ import {
   MetricStrip,
   PageHeader,
   Panel,
-  SectionNav,
   Select,
 } from "@/components/ui";
 import { ApiRequestError, analyticsApi, civilCasesApi, clientsApi, expensesApi } from "@/lib/api-client";
-import { cn } from "@/lib/cn";
 import {
   formatDate,
   formatMoney,
   formatMonthLabel,
   formatShortName,
-  statusLabel,
   todayIsoDate,
 } from "@/lib/format";
 import type {
@@ -43,19 +41,15 @@ import { AgentPayouts } from "@/modules/agents/AgentPayouts";
 import { PayeeRow, PayoutTracking } from "@/modules/expenses/PayoutTracking";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
-const EXPENSE_SECTIONS = [
-  { id: "one-time", label: "Разовые" },
-  { id: "manager-payouts", label: "Менеджерские" },
-  { id: "agent-payouts", label: "Удалённые" },
-  { id: "civil-shares", label: "Гражданка" },
-  { id: "deposit-fin", label: "Депозит и фин." },
-  { id: "salary", label: "Зарплата" },
-  { id: "production", label: "Производственные" },
-  { id: "add-expense", label: "Новая статья" },
-  { id: "history", label: "История" },
-] as const;
+import { FinanceNav, readSection, type ExpenseSection } from "@/modules/expenses/FinanceNav";
+import type { EditForm, PaymentEditForm } from "./ExpenseTable";
 
-type ExpenseSection = (typeof EXPENSE_SECTIONS)[number]["id"];
+const ExpenseTable = dynamic(() => import("./ExpenseTable"), {
+  loading: () => <LoadingState text="Загрузка статей…" />,
+});
+const FinanceSummary = dynamic(() => import("./FinanceSummary"), {
+  loading: () => <LoadingState text="Загрузка финансового плана…" />,
+});
 
 const emptyOneTimeForm = {
   name: "",
@@ -72,27 +66,6 @@ const emptyForm = {
   pay_day: "10",
   sort_order: "0",
 };
-
-type EditForm = {
-  name: string;
-  category: ExpenseCategory;
-  expense_group: ExpenseGroup;
-  amount: string;
-  pay_day: string;
-  sort_order: string;
-};
-
-type PaymentEditForm = {
-  amount: string;
-  payment_date: string;
-};
-
-function categoryTone(category: ExpenseCategory): "default" | "success" | "warning" | "danger" {
-  if (category === "salary") return "warning";
-  if (category === "rent") return "danger";
-  if (category === "utilities") return "default";
-  return "success";
-}
 
 function toEditForm(item: OperatingExpense): EditForm {
   return {
@@ -120,289 +93,33 @@ function monthToPeriodDate(month: string): string {
   return `${month}-01`;
 }
 
-function ExpenseTable({
-  items,
-  editingId,
-  editForm,
-  savingId,
-  onStartEdit,
-  onCancelEdit,
-  onSaveEdit,
-  onDelete,
-  onRecordPayment,
-  recordingId,
-  showPayDay,
-  trackMonthlyPayments,
-  periodMonth,
-  paymentByExpenseId,
-  editingPaymentId,
-  paymentEditForm,
-  savingPaymentId,
-  onStartPaymentEdit,
-  onCancelPaymentEdit,
-  onSavePaymentEdit,
-  setEditForm,
-  setPaymentEditForm,
-}: {
-  items: OperatingExpense[];
-  editingId: string | null;
-  editForm: EditForm | null;
-  savingId: string | null;
-  onStartEdit: (item: OperatingExpense) => void;
-  onCancelEdit: () => void;
-  onSaveEdit: (id: string) => void;
-  onDelete: (id: string, name: string) => void;
-  onRecordPayment: (item: OperatingExpense) => void;
-  recordingId: string | null;
-  showPayDay: boolean;
-  trackMonthlyPayments?: boolean;
-  periodMonth?: string;
-  paymentByExpenseId?: Map<string, ExpensePayment>;
-  editingPaymentId?: string | null;
-  paymentEditForm?: PaymentEditForm | null;
-  savingPaymentId?: string | null;
-  onStartPaymentEdit?: (payment: ExpensePayment) => void;
-  onCancelPaymentEdit?: () => void;
-  onSavePaymentEdit?: (paymentId: string) => void;
-  setEditForm: React.Dispatch<React.SetStateAction<EditForm | null>>;
-  setPaymentEditForm?: React.Dispatch<React.SetStateAction<PaymentEditForm | null>>;
-}) {
-  if (items.length === 0) return <EmptyState>Статьи не добавлены</EmptyState>;
-
-  return (
-    <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="data-table table-cards text-xs">
-        <thead>
-          <tr>
-            <th>Название</th>
-            <th>Категория</th>
-            {showPayDay && <th>День</th>}
-            <th className="text-right">План / мес.</th>
-            {trackMonthlyPayments && periodMonth && (
-              <>
-                <th className="text-right">Выплачено</th>
-                <th>Статус</th>
-              </>
-            )}
-            <th className="text-right">Действия</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => {
-            const payment = paymentByExpenseId?.get(item.id);
-            const isPaid = Boolean(payment);
-            const isEditing = editingId === item.id && editForm !== null;
-            const isEditingPayment =
-              payment &&
-              editingPaymentId === payment.id &&
-              paymentEditForm &&
-              setPaymentEditForm;
-
-            if (isEditing) {
-              return (
-                <tr key={item.id} className="is-editing">
-                  <td>
-                    <Input
-                      value={editForm.name}
-                      onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                    />
-                  </td>
-                  <td>
-                    <Select
-                      value={editForm.category}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          category: e.target.value as ExpenseCategory,
-                        })
-                      }
-                    >
-                      <option value="salary">Зарплата</option>
-                      <option value="rent">Аренда</option>
-                      <option value="utilities">Коммунальные</option>
-                      <option value="marketing">Маркетинг</option>
-                      <option value="other">Прочее</option>
-                    </Select>
-                  </td>
-                  {showPayDay && (
-                    <td>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={31}
-                        value={editForm.pay_day}
-                        onChange={(e) => setEditForm({ ...editForm, pay_day: e.target.value })}
-                      />
-                    </td>
-                  )}
-                  <td>
-                    <Input
-                      type="number"
-                      min={0.01}
-                      step={0.01}
-                      className="text-right"
-                      value={editForm.amount}
-                      onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })}
-                    />
-                  </td>
-                  {trackMonthlyPayments && periodMonth && <td colSpan={2} />}
-                  <td>
-                    <div className="flex flex-wrap gap-1">
-                      <Button
-                        type="button"
-                        disabled={savingId === item.id}
-                        onClick={() => onSaveEdit(item.id)}
-                      >
-                        {savingId === item.id ? "…" : "Сохранить"}
-                      </Button>
-                      <Button type="button" variant="secondary" onClick={onCancelEdit}>
-                        Отмена
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            }
-
-            return (
-              <tr
-                key={item.id}
-                className={cn(
-                  trackMonthlyPayments && isPaid && "bg-status-success-bg hover:bg-status-success-bg",
-                )}
-              >
-                <td data-label="Название" className="font-medium text-foreground">{item.name}</td>
-                <td data-label="Категория">
-                  <Badge tone={categoryTone(item.category)}>{statusLabel(item.category)}</Badge>
-                </td>
-                {showPayDay && (
-                  <td data-label="День">{item.pay_day ? `${item.pay_day}-е` : "—"}</td>
-                )}
-                <td data-label="План / мес." className="text-right tabular-nums">
-                  {formatMoney(item.amount)}
-                </td>
-                {trackMonthlyPayments && periodMonth && (
-                  <>
-                    <td data-label="Выплачено" className="text-right">
-                      {isEditingPayment ? (
-                        <div className="flex flex-col gap-1">
-                          <Input
-                            type="number"
-                            min={0.01}
-                            step={0.01}
-                            className="w-24 py-0.5 text-right"
-                            value={paymentEditForm.amount}
-                            onChange={(e) =>
-                              setPaymentEditForm({ ...paymentEditForm, amount: e.target.value })
-                            }
-                          />
-                          <Input
-                            type="date"
-                            className="w-32 py-0.5"
-                            value={paymentEditForm.payment_date}
-                            onChange={(e) =>
-                              setPaymentEditForm({
-                                ...paymentEditForm,
-                                payment_date: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                      ) : isPaid ? (
-                        <div className="leading-tight">
-                          <p className="whitespace-nowrap font-semibold text-status-success-text">
-                            {formatMoney(payment!.amount)}
-                          </p>
-                          <p className="text-[11px] text-muted">{formatDate(payment!.payment_date)}</p>
-                        </div>
-                      ) : (
-                        <span className="text-muted">—</span>
-                      )}
-                    </td>
-                    <td data-label="Статус">
-                      {isPaid ? (
-                        <Badge tone="success">Выплачено</Badge>
-                      ) : (
-                        <Badge tone="warning">Ожидает</Badge>
-                      )}
-                    </td>
-                  </>
-                )}
-                <td data-label="Действия">
-                  <div className="flex flex-nowrap items-center justify-end gap-1">
-                    {trackMonthlyPayments && periodMonth && isEditingPayment && payment && (
-                      <>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={savingPaymentId === payment.id}
-                          onClick={() => onSavePaymentEdit?.(payment.id)}
-                        >
-                          {savingPaymentId === payment.id ? "…" : "Сохранить"}
-                        </Button>
-                        <Button type="button" size="sm" variant="secondary" onClick={onCancelPaymentEdit}>
-                          Отмена
-                        </Button>
-                      </>
-                    )}
-                    {trackMonthlyPayments &&
-                      periodMonth &&
-                      !isEditingPayment &&
-                      isPaid &&
-                      payment && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => onStartPaymentEdit?.(payment)}
-                        >
-                          Сумма
-                        </Button>
-                      )}
-                    {trackMonthlyPayments && periodMonth && !isPaid && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={recordingId === item.id}
-                        onClick={() => onRecordPayment(item)}
-                      >
-                        {recordingId === item.id ? "…" : "Выплатить"}
-                      </Button>
-                    )}
-                    {!isEditingPayment && (
-                      <>
-                        <Button type="button" size="sm" variant="ghost" onClick={() => onStartEdit(item)}>
-                          Изменить
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Удалить ${item.name}`}
-                          title="Удалить статью"
-                          onClick={() => onDelete(item.id, item.name)}
-                        >
-                          ×
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 export default function ExpensesPage() {
-  const [periodMonth, setPeriodMonth] = useState(currentMonthValue);
-  const [section, setSection] = useState<ExpenseSection>("one-time");
+  const [periodMonth, setMonth] = useState(currentMonthValue);
+  const [section, selectSection] = useState<ExpenseSection | null>(null);
+  useEffect(() => {
+    function readLocation() {
+      const month = new URLSearchParams(window.location.search).get("month");
+      if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) setMonth(month);
+      selectSection(readSection(window.location.hash));
+    }
+    readLocation();
+    window.addEventListener("hashchange", readLocation);
+    return () => window.removeEventListener("hashchange", readLocation);
+  }, []);
+
+  function navigate(next: ExpenseSection, month: string) {
+    const url = new URL(window.location.href);
+    url.hash = next;
+    url.searchParams.set("month", month);
+    window.history.replaceState(null, "", url);
+    setMonth(month);
+    selectSection(next);
+  }
+
+  if (!section) return <LoadingState text="Загрузка финансов…" />;
   return (
-    <ExpensePeriod key={periodMonth} periodMonth={periodMonth} setPeriodMonth={setPeriodMonth}
-      section={section} setSection={setSection} />
+    <ExpensePeriod key={periodMonth} periodMonth={periodMonth} setPeriodMonth={month => navigate(section, month)}
+      section={section} setSection={next => navigate(next, periodMonth)} />
   );
 }
 
@@ -450,16 +167,33 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
     }
   }, [user, router]);
 
+  const report = section === "manager-payouts" || section === "civil-shares" ||
+    section === "deposit-fin" || section === "agent-payouts" || section === "overview" ? section : "expenses";
+
   async function loadData() {
     const seq = ++request.current;
     setLoadFailed(false);
     setLoading(true);
     setError(null);
     try {
-      // Always load the working period; also load history month when it differs.
-      // Never request the full unbounded payment list.
+      if (report === "overview" || report === "agent-payouts") return;
+      if (report === "manager-payouts") {
+        const data = await analyticsApi.managerFirstCommissions(periodMonth);
+        if (request.current === seq) setManagerPayouts(data);
+        return;
+      }
+      if (report === "civil-shares") {
+        const data = await analyticsApi.civilShares(periodMonth);
+        if (request.current === seq) setCivilShares(data);
+        return;
+      }
+      if (report === "deposit-fin") {
+        const data = await analyticsApi.mandatoryOutflows(periodMonth);
+        if (request.current === seq) setMandatoryOutflows(data);
+        return;
+      }
       const historyMonth = historyMonthFilter || periodMonth;
-      const [expenseData, periodPayments, historyPayments, oneTimeData, payoutData, shareData, outflowData] =
+      const [expenseData, periodPayments, historyPayments, oneTimeData] =
         await Promise.all([
           expensesApi.list(periodMonth),
           expensesApi.listPayments({ period_month: periodMonth }),
@@ -467,9 +201,6 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
             ? Promise.resolve([] as ExpensePayment[])
             : expensesApi.listPayments({ period_month: historyMonth }),
           expensesApi.listOneTime({ period_month: periodMonth }),
-          analyticsApi.managerFirstCommissions(periodMonth).catch(() => null),
-          analyticsApi.civilShares(periodMonth).catch(() => null),
-          analyticsApi.mandatoryOutflows(periodMonth).catch(() => null),
         ]);
       if (request.current !== seq) return;
       const merged = new Map<string, ExpensePayment>();
@@ -479,9 +210,6 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
       setExpenses(expenseData);
       setPayments(Array.from(merged.values()));
       setOneTimeExpenses(oneTimeData);
-      setManagerPayouts(payoutData);
-      setCivilShares(shareData);
-      setMandatoryOutflows(outflowData);
     } catch (err) {
       if (request.current !== seq) return;
       setLoadFailed(true);
@@ -497,7 +225,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
     }
     return () => { request.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.role, periodMonth, historyMonthFilter]);
+  }, [user?.role, periodMonth, historyMonthFilter, report]);
 
   async function refreshManagerPayouts() {
     const payoutData = await analyticsApi.managerFirstCommissions(periodMonth);
@@ -858,8 +586,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
     <div className="page-stack">
       <div className="space-y-3">
         <PageHeader
-          title="Расходы и выплаты"
-          subtitle="Зарплатный проект, производственные расходы, доли и обязательные платежи"
+          title="Финансы"
           action={
             <div className="flex items-center gap-2">
               <span className="type-caption hidden sm:inline">Месяц</span>
@@ -875,12 +602,13 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
           }
         />
 
+        <FinanceNav section={section} onSelect={setSection} busy={busy} />
         {error && <p className="alert-danger">{error}</p>}
         {loadFailed && <Button variant="secondary" onClick={() => void loadData()}>Повторить</Button>}
 
-        {!loading && !loadFailed && <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
+        {report === "expenses" && !loading && !loadFailed && <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
           <p>
-            <span className="text-muted">Начислено </span>
+            <span className="text-muted">По статьям и разовым </span>
             <span className="font-semibold tabular-nums text-status-danger-text">
               {formatMoney(totalWithOneTime)}
             </span>
@@ -905,19 +633,15 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
         </div>}
       </div>
 
-      <SectionNav
-        items={EXPENSE_SECTIONS}
-        activeId={section}
-        onSelect={(id) => setSection(id as ExpenseSection)}
-      />
-
-      <fieldset className="min-w-0" disabled={busy || loading || loadFailed}>
+      {section === "overview" && <FinanceSummary month={periodMonth} />}
+      {loading && report !== "overview" && report !== "agent-payouts" && <LoadingState text="Загрузка данных…" />}
+      <fieldset className="min-w-0" hidden={loading || loadFailed} disabled={busy || loading || loadFailed}>
       {section === "manager-payouts" && (
       <Panel
         id="manager-payouts"
         dot="brand"
         title={`Менеджерские выплаты · ${formatMonthLabel(periodMonth)}`}
-        description="10 000 ₽ за своего клиента с договором. Колл-центр довела — 7 000 менеджеру и 3 000 ей. От удалённого — 5 000 после первого платежа."
+        description="Свой клиент — 10 000 ₽. С 16.12.2026 за договор с участием колл-центра менеджеру 9 000 ₽, оператору 1 000 ₽. От удалённого менеджера — 5 000 ₽ после первого платежа."
       >
         {managerPayouts ? (
           <>
@@ -1000,7 +724,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
                                   ) : null}
                                   {item.call_center_fee ? (
                                     <span className="ml-1.5 text-[10px] font-semibold uppercase text-muted">
-                                      колл-центр 3 000
+                                      колл-центр {formatMoney(item.call_center_fee)}
                                     </span>
                                   ) : null}
                                 </td>

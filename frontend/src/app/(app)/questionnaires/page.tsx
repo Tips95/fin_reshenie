@@ -28,6 +28,7 @@ import {
   isRemoteAgent,
 } from "@/lib/organization-features";
 import { CallDeskBoard } from "@/modules/questionnaires/CallDeskBoard";
+import { SalesNav } from "@/modules/questionnaires/SalesNav";
 import { WorkToday } from "@/modules/workspace/WorkToday";
 import { LeadAnketaModal } from "@/modules/questionnaires/LeadAnketaModal";
 import { useAuth } from "@/modules/auth/AuthProvider";
@@ -93,7 +94,6 @@ function QuestionnairesPageContent() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [listPage, setListPage] = useState(1);
   const [handoffId, setHandoffId] = useState<string | null>(null);
-  const [deskReload, setDeskReload] = useState(0);
   const [openLeadId, setOpenLeadId] = useState<string | null>(null);
   const LIST_PAGE_SIZE = 50;
   const canEdit = canUseQuestionnaires(user);
@@ -113,7 +113,6 @@ function QuestionnairesPageContent() {
         ? await questionnairesApi.cancelFollowup(id)
         : await questionnairesApi.requestFollowup(id);
       setItems((rows) => rows.map((item) => (item.id === id ? { ...item, ...next } : item)));
-      setDeskReload((value) => value + 1);
     } catch (err) {
       setError(
         err instanceof ApiRequestError
@@ -292,7 +291,6 @@ function QuestionnairesPageContent() {
         }
       />
 
-      {user?.role === "owner" ? <CallDeskBoard mode="owner" reloadToken={deskReload} /> : null}
 
       {openLeadId ? (
         <LeadAnketaModal
@@ -329,7 +327,7 @@ function QuestionnairesPageContent() {
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
-        {STATUS_FILTERS.map((filter) => {
+        {STATUS_FILTERS.slice(0, 3).map((filter) => {
           const active = statusFilter === filter.value;
           const count = counts[filter.value];
           const dueIdle =
@@ -355,6 +353,17 @@ function QuestionnairesPageContent() {
             </button>
           );
         })}
+        <select
+          aria-label="Статус лида"
+          value={STATUS_FILTERS.slice(3).some(filter => filter.value === statusFilter) ? statusFilter : "all"}
+          onChange={event => { setStatusFilter(event.target.value as StatusFilter); setListPage(1); }}
+          className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-foreground"
+        >
+          <option value="all">Все статусы</option>
+          {STATUS_FILTERS.slice(3).map(filter => (
+            <option key={filter.value} value={filter.value}>{filter.label} · {counts[filter.value]}</option>
+          ))}
+        </select>
       </div>
 
       <div
@@ -575,11 +584,18 @@ function QuestionnairesPageContent() {
 }
 
 function QuestionnairesGate() {
+  const params = useSearchParams();
   const { user, loading } = useAuth();
   if (loading || !user) return <LoadingState text="Загрузка..." />;
   if (isCallOperator(user)) return <div className="page-stack"><WorkToday /><CallDeskBoard /></div>;
   if (user.role === "call_center") return <div className="page-stack"><WorkToday /><QuestionnairesPageContent /></div>;
-  return <QuestionnairesPageContent />;
+  const desk = user.role === "owner" && params.get("view") === "desk";
+  return (
+    <div className="page-stack">
+      <SalesNav active={desk ? "desk" : "leads"} />
+      {desk ? <CallDeskBoard mode="owner" /> : <QuestionnairesPageContent />}
+    </div>
+  );
 }
 
 export default function QuestionnairesPage() {

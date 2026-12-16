@@ -19,7 +19,7 @@ import { ApiRequestError, dashboardApi } from "@/lib/api-client";
 import { formatAmountInput, formatMoney, formatMonthLabel, formatShortName } from "@/lib/format";
 import type { DashboardSummary, DocumentCollectionBreakdown, MandatoryPaymentBreakdown } from "@/lib/types";
 import { clientListPath } from "@/lib/client-list-filters";
-import { canManageClients, canUseQuestionnaires, isCollector } from "@/lib/organization-features";
+import { canManageClients, canUseQuestionnaires, getOrganizationFeatures, isCollector } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { CashDayPanel } from "@/modules/dashboard/CashDayPanel";
 import { DashboardReport, DashboardReports } from "@/modules/dashboard/DashboardReport";
@@ -187,6 +187,7 @@ function OfficeDashboard() {
   const [cashError, setCashError] = useState<string | null>(null);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const isOwner = user?.role === "owner";
+  const features = getOrganizationFeatures(user);
   const canEditClients = canManageClients(user);
   const showQuestionnaires = canUseQuestionnaires(user);
   const finance = useFinancePlan(isOwner && !loading ? summary : null);
@@ -288,12 +289,13 @@ function OfficeDashboard() {
   const shortcuts = [
     ...(showQuestionnaires
       ? [
-          { href: "/questionnaires/new", label: "Новая анкета" },
+          { href: "/questionnaires/new", label: "Новый лид" },
+          { href: "/leads", label: "Входящие" },
           { href: "/questionnaires", label: "Анкеты" },
         ]
       : []),
-    { href: "/tasks", label: openTasksCount ? `Задачи · ${openTasksCount}` : "Задачи" },
-    ...(isOwner ? [{ href: "/analytics", label: "Аналитика" }] : []),
+    ...(features.tasks && !isOwner ? [{ href: "/tasks", label: openTasksCount ? `Задачи · ${openTasksCount}` : "Задачи" }] : []),
+    ...(isOwner && features.analytics ? [{ href: "/analytics", label: "Аналитика" }] : []),
   ];
 
   return (
@@ -306,7 +308,7 @@ function OfficeDashboard() {
     >
       <div className={isOwner ? "space-y-3" : "space-y-4"}>
         <PageHeader
-          title="Дашборд"
+          title={isOwner ? "Обзор компании" : "Мой день"}
           subtitle={isOwner ? undefined : `Добро пожаловать, ${user?.full_name}`}
           action={
             canEditClients ? (
@@ -358,7 +360,23 @@ function OfficeDashboard() {
           }
         />
 
-        {!isOwner && <WorkToday />}
+        {isOwner ? (
+          <nav aria-label="Контроль работы" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+            {[
+              ...(features.tasks ? [{ href: "/tasks", label: "Открытые задачи", value: openTasksCount }] : []),
+              { href: "/overdues", label: "Клиенты с просрочкой", value: summary.clients_overdue },
+              ...(showQuestionnaires ? [
+                { href: "/questionnaires?view=desk", label: "Колл-центр", value: "Дожим и визиты" },
+                { href: "/questionnaires/stats", label: "Продажи", value: "Статистика лидов" },
+              ] : []),
+            ].map(({ href, label, value }) => (
+              <Link key={href} href={href} className="rounded-xl border border-border bg-surface p-3 shadow-soft hover:border-brand-500">
+                <span className="block text-xs text-muted">{label}</span>
+                <span className="mt-1 block text-sm font-semibold">{value} →</span>
+              </Link>
+            ))}
+          </nav>
+        ) : <WorkToday />}
         {isOwner ? (
           <PaymentRemindersModal open={remindersOpen} onClose={() => setRemindersOpen(false)} month={month} />
         ) : null}
@@ -655,7 +673,7 @@ function OfficeDashboard() {
                   title="Расходы организации"
                   description="Плановые статьи и разовые траты за выбранный месяц."
                   action={
-                    <Link href="/expenses" className={PANEL_LINK}>
+                    <Link href={`/expenses?month=${month}#one-time`} className={PANEL_LINK}>
                       Управление
                     </Link>
                   }
@@ -685,7 +703,7 @@ function OfficeDashboard() {
                   value={formatMoney(summary.mandatory_paid_this_month.total)}
                   description="Депозит, финансовое управление и госпошлина по каждой статье."
                   action={
-                    <Link href="/expenses#deposit-fin" className={PANEL_LINK}>
+                    <Link href={`/expenses?month=${month}#deposit-fin`} className={PANEL_LINK}>
                       По месяцам
                     </Link>
                   }
