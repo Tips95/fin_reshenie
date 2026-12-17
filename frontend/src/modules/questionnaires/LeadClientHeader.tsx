@@ -1,5 +1,7 @@
 "use client";
 
+import { useMoscowToday } from "@/lib/useMoscowToday";
+
 import {
   ActionMenu,
   ActionMenuItem,
@@ -62,7 +64,8 @@ export function LeadClientHeader({
   const title = item.full_name.trim() || formatPhoneDisplay(item.phone) || "Лид без имени";
   const phoneLabel = formatPhoneDisplay(item.phone);
   const tel = phoneToTelHref(item.phone);
-  const appointmentDue = isLeadAppointmentDue(item);
+  const today = useMoscowToday();
+  const appointmentDue = isLeadAppointmentDue(item, today);
   const converted = item.lead_status === "converted";
   const unqualified = item.lead_status === "unqualified";
 
@@ -227,7 +230,7 @@ export function LeadClientHeader({
                   : "mt-0.5 truncate text-sm font-semibold text-brand-700"
               }
             >
-              {formatDate(item.appointment_at)}
+              {formatDate(item.appointment_at)} {item.appointment_time}
               {appointmentDue ? " · сегодня" : ""}
             </p>
           </div>

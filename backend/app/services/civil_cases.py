@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.services.appointment_reminders import validate_appointment
 from app.models.civil_case import CivilCase, CivilCaseDocument, CivilCaseMovement, CivilCasePayment
 from app.models.client import CIVIL_CALL_CENTER_SHARE
 from app.models.client_questionnaire import ClientQuestionnaire
@@ -44,6 +45,7 @@ from app.services.questionnaires import finish_lead_conversion, lead_for_convers
 
 
 INTAKE_FIELDS = {
+    "appointment_at", "appointment_time", "appointment_note",
     "full_name",
     "phone",
     "price",
@@ -390,6 +392,14 @@ def update_civil_case(db: Session, user: User, case_id: UUID, payload: CivilCase
     if not can_work_civil_case(user, case) and WORK_FIELDS.intersection(updates):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
 
+    if {"appointment_at", "appointment_time"} & updates.keys():
+        validate_appointment(updates.get("appointment_at"), updates.get("appointment_time"))
+        if bool(updates.get("appointment_at")) != bool(updates.get("appointment_time")):
+            raise HTTPException(422, "Укажите дату и время приёма")
+        if updates.get("appointment_at") and not (updates.get("concluding_manager_id") or case.concluding_manager_id):
+            raise HTTPException(422, "Сначала укажите менеджера дела")
+        if not updates.get("appointment_at"):
+            updates["appointment_note"] = None
     if "assigned_executor_id" in updates:
         executor = _get_executor(
             db,
@@ -427,8 +437,9 @@ def update_civil_case(db: Session, user: User, case_id: UUID, payload: CivilCase
             )
             setattr(case, field, value)
 
-    _attach_call_center(db, case)
-    sync_civil_case_stage(case)
+    if updates.keys() - {"appointment_at", "appointment_time", "appointment_note"}:
+        _attach_call_center(db, case)
+        sync_civil_case_stage(case)
     db.commit()
     return get_organization_civil_case(db, case_id=case.id, user=user)
 
@@ -723,6 +734,9 @@ def to_civil_case_brief(case: CivilCase) -> CivilCaseBrief:
         assigned_executor_id=case.assigned_executor_id,
         assigned_executor_name=case.executor.full_name if case.executor else None,
         concluding_manager_id=case.concluding_manager_id,
+        appointment_at=case.appointment_at,
+        appointment_time=case.appointment_time,
+        appointment_note=case.appointment_note,
         concluding_manager_name=case.concluding_manager.full_name if case.concluding_manager else None,
         brought_by_id=case.brought_by_id,
         call_center_fee=(

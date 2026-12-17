@@ -35,7 +35,10 @@ async def lifespan(_: FastAPI):
     from app.services.questionnaires import watch_pool_deadlines
     from app.services.web_push import watch_web_pushes
 
+    from app.services.appointment_reminders import watch_appointments
+
     watchers = [
+        asyncio.create_task(watch_appointments(), name="appointment-reminders"),
         asyncio.create_task(watch_pool_deadlines(), name="lead-deadlines"),
         asyncio.create_task(watch_web_pushes(), name="push-delivery"),
     ]

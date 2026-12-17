@@ -272,7 +272,16 @@ def _deliver(db: Session, delivery_id: UUID, attempt: int) -> Failure | None:
     deadline = utc(job.expires_at)
     payload = {"delivery_id": str(job.id), "link": "/leads", "title": "Проверка уведомлений",
                "body": "Проверка этого устройства."}
-    if job.questionnaire_id:
+    if job.appointment_notification_id:
+        from app.services.appointment_reminders import current_push_link
+        link = current_push_link(db, job)
+        if not link:
+            deadline = _now()
+        else:
+            from app.core.time import LOCAL_TZ
+            payload.update(title="Приём в офисе", link=link, appointment_time=deadline.astimezone(LOCAL_TZ).strftime("%H:%M"),
+                           body="Откройте запись в приложении.")
+    elif job.questionnaire_id:
         item = db.get(ClientQuestionnaire, job.questionnaire_id)
         user = db.get(User, job.user_id)
         current = _deadline(item, user, utc(job.assigned_at)) if job.assigned_at else None
@@ -295,7 +304,7 @@ def _deliver(db: Session, delivery_id: UUID, attempt: int) -> Failure | None:
     retry = None
     if failure:
         job.errors.append({"at": now.isoformat(), "message": failure.message})
-        if failure.temporary and job.questionnaire_id:
+        if failure.temporary and (job.questionnaire_id or job.appointment_notification_id):
             delay = max(failure.retry_after, min(120, 5 * 2 ** min(attempt - 1, 5)))
             if now + timedelta(seconds=delay + 1) <= deadline:
                 retry = now + timedelta(seconds=delay)

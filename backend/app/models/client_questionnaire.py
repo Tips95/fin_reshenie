@@ -107,6 +107,8 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
     # Клиент обещал подойти — напоминание менеджеру, отдельно от next_call_at.
     appointment_at: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    appointment_time: Mapped[str | None] = mapped_column(String(5))
+    appointment_kind: Mapped[str | None] = mapped_column(String(16))
     appointment_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Подтверждение явки накануне или утром. Без него менеджер о визите не узнаёт.
     appointment_confirmed_at: Mapped[datetime | None] = mapped_column(

@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session
 
-from app.api.questionnaires import get_pool_leads
+from app.api.questionnaires import get_pool_leads, post_pool_pin
 from app.core.time import LOCAL_TZ, local_today
 from app.models import (
     Base, CivilCase, Client, ClientQuestionnaire, Notification, Organization,
@@ -19,7 +19,7 @@ from app.schemas.civil_case import CivilCaseCreate
 from app.schemas.questionnaire import (
     DeskMove,
     PoolLeadAccept, PoolLeadCreate, PoolLeadPin, PoolLeadReassign, PoolLeadTransfer,
-    QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
+    QuestionnaireCallCreate, QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
 )
 from app.services import questionnaires as leads
 from app.services.civil_cases import create_civil_case, to_civil_case_response
@@ -275,6 +275,30 @@ def test_timeout_is_final_once_per_person_per_round(db, team, count):
     if count > 1:
         assert item.assigned_manager_id == managers[1].id
     assert len(db.scalars(select(PoolLeadAssignment)).all()) == count + 1 + int(count > 1)
+
+
+def test_accept_during_another_call_stops_timer_without_logging_a_call(db, team):
+    operator, manager, owner = team
+    first = new_lead(db, operator)
+    leads.pin_pool_lead(db, manager, first.id)
+    second = new_lead(db, operator, "+79280001134")
+    staff(db, UserRole.MANAGER, "Б", owner.organization)
+    with pytest.raises(HTTPException) as stale:
+        post_pool_pin(second.id, PoolLeadPin(), owner, db)
+    assert stale.value.status_code == 409
+    accepted = post_pool_pin(second.id, PoolLeadPin(), manager, db)
+    assert accepted.pool_accept_deadline is None
+    accepted_at = second.pool_accepted_at
+    assert accepted_at and accepted.lead_status == LeadStatus.IN_PROGRESS
+    assert leads.pin_pool_lead(db, manager, second.id).pool_accepted_at == accepted_at
+    assert expire(db, second) == 0
+    assert second.assigned_manager_id == first.assigned_manager_id == manager.id
+    assert second.last_call_at is None and not second.call_attempts
+    assert not db.scalar(select(QuestionnaireCall).where(QuestionnaireCall.questionnaire_id == second.id))
+    assert db.scalar(select(PoolLeadAssignment.accepted_at).where(PoolLeadAssignment.questionnaire_id == second.id))
+    saved = leads.log_questionnaire_call(db, manager, second.id,
+        QuestionnaireCallCreate(outcome="answered", comment="Уточнили ситуацию"))
+    assert saved.call_attempts == 1 and saved.pool_accepted_at == accepted_at
 
 
 def test_pin_keeps_the_lead_with_its_manager(db, team):

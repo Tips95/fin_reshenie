@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { Button, FormField, Input, Modal } from "@/components/ui";
+import { Button, FormField, Input, Modal, Select } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { addDaysIsoDate, todayIsoDate } from "@/lib/format";
 import { fieldClass } from "@/modules/questionnaires/form-ui";
@@ -36,6 +36,8 @@ export function LeadActionModal({
   const [appointmentAt, setAppointmentAt] = useState(
     item.appointment_at?.slice(0, 10) || addDaysIsoDate(1),
   );
+  const [topic, setTopic] = useState<string>(item.appointment_kind || "");
+  const [appointmentTime, setAppointmentTime] = useState(item.appointment_time || "");
   const [appointmentNote, setAppointmentNote] = useState(item.appointment_note || "");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,8 +49,10 @@ export function LeadActionModal({
     setNextCallAt(kind === "no_answer" ? addDaysIsoDate(1) : "");
     setNextCallTime("");
     setAppointmentAt(item.appointment_at?.slice(0, 10) || addDaysIsoDate(1));
+    setTopic(item.appointment_kind || "");
+    setAppointmentTime(item.appointment_time || "");
     setAppointmentNote(item.appointment_note || "");
-  }, [kind, item.appointment_at, item.appointment_note]);
+  }, [kind, item.appointment_kind, item.appointment_at, item.appointment_time, item.appointment_note]);
 
   async function run(action: () => Promise<Questionnaire>, fallback: string) {
     setBusy(true);
@@ -127,7 +131,7 @@ export function LeadActionModal({
 
       {kind === "appointment" ? (
         <div className="space-y-3">
-          <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
+          <div className="grid gap-3 sm:grid-cols-2">
             <FormField label="Дата приёма">
               <Input
                 className={fieldClass}
@@ -137,6 +141,18 @@ export function LeadActionModal({
                 onChange={(event) => setAppointmentAt(event.target.value)}
                 autoFocus
               />
+            </FormField>
+            <FormField label="Время приёма (МСК)">
+              <Input type="time" value={appointmentTime} onChange={event => setAppointmentTime(event.target.value)} />
+            </FormField>
+          </div>
+          <div>
+            <FormField label="Направление">
+              <Select value={topic} onChange={event => setTopic(event.target.value)}>
+                <option value="">Не указано</option>
+                <option value="civil">Гражданское дело</option>
+                <option value="bankruptcy">Банкротство</option>
+              </Select>
             </FormField>
             <FormField label="Комментарий">
               <Input
@@ -190,12 +206,14 @@ export function LeadActionModal({
             ) : null}
             <Button
               type="button"
-              disabled={busy || !appointmentAt}
+              disabled={busy || !appointmentAt || !appointmentTime}
               onClick={() =>
                 void run(
                   () =>
                     questionnairesApi.setAppointment(item.id, {
                       appointment_at: appointmentAt,
+                      appointment_time: appointmentTime,
+                      appointment_kind: topic || null,
                       appointment_note: appointmentNote.trim() || null,
                     }),
                   "Не удалось записать на приём",

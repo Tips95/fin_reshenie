@@ -1,5 +1,7 @@
 "use client";
 
+import { OfficeAppointment } from "@/modules/questionnaires/OfficeAppointment";
+
 import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 
@@ -489,7 +491,11 @@ export default function CivilCaseDetailPage() {
         title={item.full_name}
         subtitle={`Обращение ${formatDate(item.appeal_date)}`}
         back={<BackLink href="/civil-cases">К списку дел</BackLink>}
-        action={<Badge tone={stageTone(item.stage)}>{civilCaseStageLabel(item.stage)}</Badge>}
+        action={<div className="flex flex-wrap items-center gap-2">
+          <Badge tone={stageTone(item.stage)}>{civilCaseStageLabel(item.stage)}</Badge>
+          {item.appointment_at && item.appointment_note && <span className="max-w-xs break-words text-sm text-muted">{item.appointment_note}</span>}
+          {canManageIntake && <OfficeAppointment existing={item} onUpdated={setItem} />}
+        </div>}
       />
 
       {canManageIntake ? (

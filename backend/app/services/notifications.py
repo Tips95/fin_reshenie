@@ -12,6 +12,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.time import local_today
+from app.models.civil_case import CivilCase
 from app.models.client_questionnaire import ClientQuestionnaire
 from app.models.enums import LeadStatus, UserRole
 from app.models.notification import Notification
@@ -205,19 +206,29 @@ def _today_visit_filters(user: User):
     if user.role in {UserRole.OPERATOR, UserRole.OWNER}:
         return tuple(filters)
     if user.role in {UserRole.MANAGER, UserRole.HEAD_MANAGER}:
-        filters.append(ClientQuestionnaire.appointment_confirmed_at.is_not(None))
+        filters.append(ClientQuestionnaire.appointment_confirmed_at.is_not(None) | ClientQuestionnaire.appointment_time.is_not(None))
         if user.role == UserRole.MANAGER:
             filters.append(ClientQuestionnaire.assigned_manager_id == user.id)
         return tuple(filters)
     return None
 
 
+def _today_cases(user):
+    return select(CivilCase).where(
+        CivilCase.organization_id == user.organization_id, CivilCase.appointment_at == local_today(),
+        CivilCase.concluding_manager_id == user.id,
+    )
+
+
 def today_appointment_count(db: Session, user: User) -> int:
-    """Сегодняшние визиты: колл-центру все, менеджеру только подтверждённые его."""
+    """Визиты сегодня, включая записи по гражданским делам."""
     filters = _today_visit_filters(user)
     if filters is None:
         return 0
-    return (
+    civil = 0
+    if user.role in (UserRole.MANAGER, UserRole.OWNER):
+        civil = db.scalar(_today_cases(user).with_only_columns(func.count(CivilCase.id))) or 0
+    return civil + (
         db.scalar(
             select(func.count())
             .select_from(ClientQuestionnaire)
@@ -235,7 +246,7 @@ def list_today_appointments(db: Session, user: User) -> list[TodayAppointment]:
         select(ClientQuestionnaire)
         .options(joinedload(ClientQuestionnaire.assigned_manager))
         .where(*filters)
-        .order_by(ClientQuestionnaire.full_name, ClientQuestionnaire.phone)
+        .order_by(ClientQuestionnaire.appointment_time.asc().nulls_last(), ClientQuestionnaire.full_name)
         .limit(100)
     ).unique().all()
     items: list[TodayAppointment] = []
@@ -248,12 +259,19 @@ def list_today_appointments(db: Session, user: User) -> list[TodayAppointment]:
                 full_name=name,
                 phone=item.phone,
                 appointment_note=item.appointment_note,
+                appointment_time=item.appointment_time,
                 assigned_manager_name=manager,
                 link=(f"/questionnaires?lead={item.id}" if user.role == UserRole.OPERATOR else f"/questionnaires/{item.id}"),
                 needs_confirm=item.appointment_confirmed_at is None,
             )
         )
-    return items
+    if user.role in (UserRole.OWNER, UserRole.MANAGER):
+        for case in db.scalars(_today_cases(user)):
+            items.append(TodayAppointment(full_name=case.full_name, phone=case.phone,
+                appointment_note=case.appointment_note or "Гражданское дело",
+                appointment_time=case.appointment_time, assigned_manager_name=user.full_name,
+                link=f"/civil-cases/{case.id}"))
+    return sorted(items, key=lambda row: row.appointment_time or "99:99")
 
 
 def notification_link(item: Notification, user: User) -> str | None:

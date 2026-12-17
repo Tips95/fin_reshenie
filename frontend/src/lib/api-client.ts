@@ -736,7 +736,7 @@ export const questionnairesApi = {
     }),
   setAppointment: (
     id: string,
-    data: { appointment_at?: string | null; appointment_note?: string | null },
+    data: { appointment_at?: string | null; appointment_time?: string | null; appointment_kind?: string | null; appointment_note?: string | null },
   ) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/appointment`, {
       method: "POST",
@@ -787,7 +787,7 @@ export const questionnairesApi = {
     apiFetch<Questionnaire>(`/questionnaires/${id}/showed`, { method: "POST" }),
   rebookVisit: (
     id: string,
-    data: { appointment_at: string; appointment_note?: string | null; manager_id: string },
+    data: { appointment_at: string; appointment_time?: string | null; appointment_note?: string | null; manager_id: string },
   ) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/rebook`, {
       method: "POST",
@@ -803,6 +803,7 @@ export const questionnairesApi = {
     situation: string;
     disposition: "booked" | "callback" | "no_answer" | "not_fit";
     appointment_at?: string | null;
+    appointment_time?: string | null;
     appointment_note?: string | null;
     next_call_at?: string | null;
     manager_id?: string | null;

@@ -14,6 +14,9 @@ from app.services.questionnaire_defaults import (
 )
 
 
+CallbackTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+
+
 class QuestionnaireDebt(BaseModel):
     creditor: str = ""
     origin_date: date | None = None
@@ -69,6 +72,8 @@ class QuestionnaireBase(BaseModel):
     notes: str | None = None
     filled_date: date | None = None
     appointment_at: date | None = None
+    appointment_kind: Literal["civil", "bankruptcy"] | None = None
+    appointment_time: CallbackTime | None = None
     appointment_note: str | None = Field(default=None, max_length=2000)
     installment_mode: str = Field(default="auto", pattern="^(auto|manual)$")
     installment_schedule: list[QuestionnaireInstallmentMonth] = Field(default_factory=list)
@@ -154,7 +159,6 @@ class QuestionnaireCreateClientRequest(BaseModel):
     visit_kind: Literal["office", "remote"] | None = None
 
 
-CallbackTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
 class QuestionnaireCallCreate(BaseModel):
@@ -252,6 +256,8 @@ class DeskLeadCreate(BaseModel):
     situation: str = Field(min_length=1, max_length=4000)
     disposition: DeskDisposition
     appointment_at: date | None = None
+    appointment_kind: Literal["civil", "bankruptcy"] | None = None
+    appointment_time: CallbackTime | None = None
     appointment_note: str | None = Field(default=None, max_length=2000)
     next_call_at: date | None = None
     manager_id: UUID | None = None
@@ -311,6 +317,8 @@ class DeskLeadUpdate(BaseModel):
 
 class QuestionnaireAppointmentRequest(BaseModel):
     appointment_at: date | None = None
+    appointment_kind: Literal["civil", "bankruptcy"] | None = None
+    appointment_time: CallbackTime | None = None
     appointment_note: str | None = Field(default=None, max_length=2000)
 
     @field_validator("appointment_note")
@@ -420,6 +428,8 @@ class QuestionnaireBrief(BaseModel):
     last_call_at: datetime | None = None
     call_attempts: int = 0
     appointment_at: date | None = None
+    appointment_kind: Literal["civil", "bankruptcy"] | None = None
+    appointment_time: CallbackTime | None = None
     appointment_note: str | None = None
     appointment_confirmed_at: datetime | None = None
     showed_at: datetime | None = None
@@ -444,6 +454,7 @@ class QuestionnaireBrief(BaseModel):
 
 class VisitRebookRequest(BaseModel):
     appointment_at: date
+    appointment_time: CallbackTime | None = None
     appointment_note: str | None = None
     manager_id: UUID
 

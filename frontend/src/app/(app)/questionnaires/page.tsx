@@ -1,5 +1,9 @@
 "use client";
 
+import { useMoscowToday } from "@/lib/useMoscowToday";
+
+import { OfficeAppointment } from "@/modules/questionnaires/OfficeAppointment";
+
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -60,10 +64,10 @@ function leadTitle(item: QuestionnaireBrief): string {
   return phone === "—" ? "Без имени" : phone;
 }
 
-function matchesStatus(item: QuestionnaireBrief, filter: StatusFilter): boolean {
+function matchesStatus(item: QuestionnaireBrief, filter: StatusFilter, today: string): boolean {
   if (filter === "all") return true;
   if (filter === "due") return isLeadCallbackDue(item);
-  if (filter === "appointment") return isLeadAppointmentDue(item);
+  if (filter === "appointment") return isLeadAppointmentDue(item, today);
   return item.lead_status === filter;
 }
 
@@ -74,11 +78,11 @@ function formatCallbackCell(nextCallAt: string | null, time: string | null): { t
   return { text: time ? `${formatDate(day)} · ${time} МСК` : formatDate(day), due };
 }
 
-function formatAppointmentCell(item: QuestionnaireBrief): { text: string; due: boolean } {
+function formatAppointmentCell(item: QuestionnaireBrief, today: string): { text: string; due: boolean } {
   if (!item.appointment_at) return { text: "—", due: false };
   return {
-    text: formatDate(item.appointment_at.slice(0, 10)),
-    due: isLeadAppointmentDue(item),
+    text: [item.appointment_kind === "civil" ? "Гражданское дело" : "", formatDate(item.appointment_at.slice(0, 10)), item.appointment_time].filter(Boolean).join(" · "),
+    due: isLeadAppointmentDue(item, today),
   };
 }
 
@@ -86,6 +90,7 @@ function QuestionnairesPageContent() {
   const { user } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const today = useMoscowToday();
   const [items, setItems] = useState<QuestionnaireBrief[]>([]);
   const [managers, setManagers] = useState<LeadManagerOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -240,18 +245,18 @@ function QuestionnairesPageContent() {
     for (const item of items) {
       next[item.lead_status] += 1;
       if (isLeadCallbackDue(item)) next.due += 1;
-      if (isLeadAppointmentDue(item)) next.appointment += 1;
+      if (isLeadAppointmentDue(item, today)) next.appointment += 1;
     }
     return next;
-  }, [items]);
+  }, [items, today]);
 
   const filteredItems = useMemo(
     () =>
       items
-        .filter((item) => matchesStatus(item, statusFilter))
+        .filter((item) => matchesStatus(item, statusFilter, today))
         .slice()
         .sort((left, right) => right.created_at.localeCompare(left.created_at)),
-    [items, statusFilter],
+    [items, statusFilter, today],
   );
 
   const listTotalPages = Math.max(1, Math.ceil(filteredItems.length / LIST_PAGE_SIZE));
@@ -285,9 +290,13 @@ function QuestionnairesPageContent() {
                 : "Заводите каждого, кому звоните. Анкета сохраняется в любой момент — обязателен только телефон."
         }
         action={
-          <Button type="button" data-tour="new-lead" onClick={() => router.push("/questionnaires/new")}>
+          <div className="flex flex-wrap items-center gap-2">
+          {user && ["manager", "head_manager", "owner"].includes(user.role) &&
+            <OfficeAppointment onCreated={lead => setItems(rows => [lead, ...rows.filter(row => row.id !== lead.id)])} />}
+          <Button type="button" variant="secondary" data-tour="new-lead" onClick={() => router.push("/questionnaires/new")}>
             Новый лид
           </Button>
+          </div>
         }
       />
 
@@ -460,9 +469,9 @@ function QuestionnairesPageContent() {
             </thead>
             <tbody>
               {visibleItems.map((item) => {
-                const due = isLeadCallbackDue(item) || isLeadAppointmentDue(item);
+                const due = isLeadCallbackDue(item) || isLeadAppointmentDue(item, today);
                 const callback = formatCallbackCell(item.next_call_at, item.next_call_time);
-                const appointment = formatAppointmentCell(item);
+                const appointment = formatAppointmentCell(item, today);
                 const tel = phoneToTelHref(item.phone);
                 const phoneLabel = formatPhoneDisplay(item.phone);
                 return (

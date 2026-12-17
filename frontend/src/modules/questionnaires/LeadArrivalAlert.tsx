@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { Button, Modal } from "@/components/ui";
+import { Button, Modal, Toast } from "@/components/ui";
 import { AcceptLeadForm } from "@/modules/questionnaires/AcceptLeadForm";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { formatRemaining, remainingMs } from "@/lib/lead-clock";
 import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
+import type { PoolLeadAccept } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { LeadRefreshError, notifyLeadChange, useLeadPool } from "./useLeadPool";
 
@@ -35,6 +36,7 @@ export function LeadArrivalAlert() {
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [hiddenUntil, setHiddenUntil] = useState(0);
+  const [accepted, setAccepted] = useState("");
   const [busy, setBusy] = useState(false);
   const seen = useRef<Set<string>>(new Set());
   const role = user?.role;
@@ -69,7 +71,31 @@ export function LeadArrivalAlert() {
     }
   }, [current, hiddenUntil, now]);
 
-  if (!current || now < hiddenUntil) return null;
+  if (!current || now < hiddenUntil) {
+    return accepted ? <Toast tone="success" message={accepted + " · Лид закреплён за вами"} onClose={() => setAccepted("")} /> : null;
+  }
+
+  async function accept(result?: PoolLeadAccept) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = result
+        ? await questionnairesApi.acceptPool(current.id, result)
+        : await questionnairesApi.pinPool(current.id);
+      pool.updateLead(updated);
+      seen.current.delete(current.id);
+      setAccepted(current.full_name || current.phone);
+    } catch (reason) {
+      setError({
+        id: current.id,
+        message: reason instanceof ApiRequestError ? reason.message : "Не удалось принять лид",
+      });
+    } finally {
+      setBusy(false);
+      notifyLeadChange();
+    }
+  }
 
   const tel = phoneToTelHref(current.phone);
   const left = current.pool_accept_deadline
@@ -84,10 +110,10 @@ export function LeadArrivalAlert() {
       title="Новый лид"
       description={
         left
-          ? "На принятие 20 минут. Если не взять в работу, лид уйдёт другому менеджеру."
+          ? "Примите лид за 20 минут. Таймер остановится, а итог звонка можно будет записать позже во «Входящих»."
           : "Лид передан вам. Возьмите его в работу."
       }
-      onClose={() => setHiddenUntil(Date.now() + SNOOZE_MS)}
+      onClose={() => { if (!busy) setHiddenUntil(Date.now() + SNOOZE_MS); }}
     >
       <p className="text-base font-semibold text-foreground">{current.full_name}</p>
       <LeadRefreshError query={pool} />
@@ -110,35 +136,22 @@ export function LeadArrivalAlert() {
       ) : null}
       {others > 0 ? <p className="mt-1 text-xs text-muted">Ещё без принятия: {others}</p> : null}
       <div className="mt-4">
-        <AcceptLeadForm
-          key={current.id}
-          busy={busy}
-          onSubmit={(payload) => {
-            setBusy(true);
-            setError(null);
-            void (async () => {
-              try {
-                await questionnairesApi.acceptPool(current.id, payload);
-                seen.current.delete(current.id);
-                setHiddenUntil(Date.now() + 1000);
-              } catch (reason) {
-                setError({
-                  id: current.id,
-                  message: reason instanceof ApiRequestError ? reason.message : "Не удалось записать звонок",
-                });
-              } finally {
-                setBusy(false);
-                notifyLeadChange();
-              }
-            })();
-          }}
-        />
+        <Button type="button" className="w-full" disabled={busy} onClick={() => void accept()}>
+          {busy ? "Сохраняем…" : "Принять в работу"}
+        </Button>
+        <details key={current.id} className="mt-3 text-sm">
+          <summary className="cursor-pointer font-medium text-brand-700">Уже позвонили? Записать итог</summary>
+          <div className="mt-2">
+            <AcceptLeadForm busy={busy} onSubmit={payload => void accept(payload)} />
+          </div>
+        </details>
         <Button
           className="mt-2"
+          disabled={busy}
           variant="ghost"
           onClick={() => {
             setHiddenUntil(Date.now() + SNOOZE_MS);
-            router.push("/leads");
+            router.push(`/leads?lead_id=${current.id}`);
           }}
         >
           Открыть лиды

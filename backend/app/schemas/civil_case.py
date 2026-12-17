@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import CivilCaseDocumentKind, CivilCaseStage
+from app.schemas.questionnaire import CallbackTime
 from app.schemas.payment import PaymentMethod
 from app.services.validation import validate_full_name, validate_phone_required
 
@@ -39,6 +40,9 @@ class CivilCaseCreate(BaseModel):
 
 
 class CivilCaseUpdate(BaseModel):
+    appointment_at: date | None = None
+    appointment_time: CallbackTime | None = None
+    appointment_note: str | None = Field(default=None, max_length=2000)
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     phone: str | None = Field(default=None, min_length=1, max_length=32)
     price: Decimal | None = Field(default=None, gt=0, decimal_places=2)
@@ -157,6 +161,9 @@ class CivilCaseExecutorOption(BaseModel):
 
 
 class CivilCaseBrief(BaseModel):
+    appointment_at: date | None = None
+    appointment_time: CallbackTime | None = None
+    appointment_note: str | None = Field(default=None, max_length=2000)
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID

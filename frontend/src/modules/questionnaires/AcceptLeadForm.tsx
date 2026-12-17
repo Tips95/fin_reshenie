@@ -10,11 +10,9 @@ import { textareaClass } from "@/modules/questionnaires/form-ui";
 export function AcceptLeadForm({
   busy,
   onSubmit,
-  repeat = false,
 }: {
   busy: boolean;
   onSubmit: (payload: PoolLeadAccept) => void;
-  repeat?: boolean;
 }) {
   const [outcome, setOutcome] = useState<"answered" | "no_answer" | null>(null);
   const [comment, setComment] = useState("");
@@ -78,7 +76,7 @@ export function AcceptLeadForm({
           {day && time && !inFuture ? <p className="text-xs text-danger">Укажите время в будущем.</p> : null}
         </>
       ) : (
-        <p className="text-xs text-muted">Выберите итог звонка. Без него лид в работу не берётся.</p>
+        <p className="text-xs text-muted">Выберите результат разговора с клиентом.</p>
       )}
       <div className="flex justify-end">
         <Button
@@ -91,7 +89,7 @@ export function AcceptLeadForm({
               : { outcome, comment: text || null, next_call_at: day, next_call_time: time });
           }}
         >
-          {busy ? "Запись..." : repeat ? "Записать звонок" : "Принять в работу"}
+          {busy ? "Запись..." : "Сохранить итог звонка"}
         </Button>
       </div>
     </div>

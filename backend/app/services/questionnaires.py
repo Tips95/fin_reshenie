@@ -96,6 +96,7 @@ from app.services.notifications import (
 )
 from app.services.operator_visits import credited_visits
 from app.services.questionnaire_defaults import empty_assets, empty_debts, empty_documents
+from app.services.appointment_reminders import validate_appointment
 from app.services.validation import FULL_NAME_RE, validate_full_name, validate_phone_required
 
 
@@ -345,8 +346,8 @@ def list_questionnaires(
         )
     if appointment_due:
         stmt = stmt.where(
-            ClientQuestionnaire.appointment_at.is_not(None),
-            ClientQuestionnaire.appointment_at <= local_today(),
+            ClientQuestionnaire.appointment_at == local_today(),
+            ClientQuestionnaire.showed_at.is_(None),
             ClientQuestionnaire.lead_status.notin_(
                 [LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED]
             ),
@@ -430,6 +431,17 @@ def duplicate_questionnaire_payload(item: ClientQuestionnaire, user: User) -> di
     }
 
 
+def _set_visit_fields(item, payload):
+    if (item.appointment_at, item.appointment_time) != (payload.appointment_at, payload.appointment_time):
+        validate_appointment(payload.appointment_at, payload.appointment_time)
+    if item.appointment_at != payload.appointment_at or "appointment_time" in payload.model_fields_set:
+        item.appointment_time = payload.appointment_time if payload.appointment_at else None
+    if "appointment_kind" in payload.model_fields_set:
+        item.appointment_kind = payload.appointment_kind
+    item.appointment_at = payload.appointment_at
+    item.appointment_note = payload.appointment_note
+
+
 def create_questionnaire(
     db: Session,
     user: User,
@@ -440,6 +452,7 @@ def create_questionnaire(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=INCOMPLETE_PHONE_MESSAGE,
         )
+    validate_appointment(payload.appointment_at, payload.appointment_time)
     is_agent = user.role == UserRole.AGENT
     if is_agent and not payload.pd_consent:
         raise HTTPException(
@@ -470,7 +483,7 @@ def create_questionnaire(
         assigned_manager_id = active_curator_id(user)
     else:
         client_id = _maybe_bind_client(db, user, payload.client_id)
-        assigned_manager_id = user.id if user.role in LEAD_OWNER_ROLES else None
+        assigned_manager_id = user.id if user.role in LEAD_OWNER_ROLES or (user.role == UserRole.OWNER and payload.appointment_at) else None
     item = ClientQuestionnaire(
         organization_id=user.organization_id,
         client_id=client_id,
@@ -505,6 +518,8 @@ def create_questionnaire(
         notes=payload.notes,
         filled_date=payload.filled_date or date.today(),
         appointment_at=payload.appointment_at,
+        appointment_time=payload.appointment_time if payload.appointment_at else None,
+        appointment_kind=payload.appointment_kind,
         appointment_note=payload.appointment_note,
         debts=[row.model_dump(mode="json") for row in payload.debts] or empty_debts(),
         assets=(
@@ -628,6 +643,7 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
     call_comment = payload.situation
 
     if payload.disposition == "booked":
+        validate_appointment(payload.appointment_at, payload.appointment_time)
         appointment_at = payload.appointment_at
         appointment_note = payload.appointment_note
         status_value = LeadStatus.IN_PROGRESS
@@ -656,6 +672,8 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
         notes=payload.situation,
         filled_date=local_today(),
         appointment_at=appointment_at,
+        appointment_time=payload.appointment_time if appointment_at else None,
+        appointment_kind=payload.appointment_kind,
         appointment_note=appointment_note,
         next_call_at=next_call_at,
         call_attempts=1,
@@ -1510,6 +1528,8 @@ def pin_pool_lead(
     """Оставляет лид у менеджера: 20 минут больше не передают его дальше."""
     item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user, for_update=True)
     _ensure_open_pool_lead(item)
+    if manager_id is None and item.assigned_manager_id != user.id:
+        raise HTTPException(409, "Назначение изменилось. Обновите список входящих.")
     target_id = manager_id or item.assigned_manager_id
     if target_id is None:
         raise HTTPException(
@@ -1539,6 +1559,8 @@ def pin_pool_lead(
     elif item.pool_accepted_at is None:
         now = datetime.now(timezone.utc)
         item.pool_accepted_at = now
+        if recipient.id == user.id and item.lead_status == LeadStatus.NEW:
+            item.lead_status = LeadStatus.IN_PROGRESS
         _mark_pool_assignment_accepted(db, item, now)
         log_audit(
             db,
@@ -1759,7 +1781,7 @@ def record_followup_result(db: Session, user: User, questionnaire_id: UUID, payl
         if not payload.day or not payload.time or (payload.day, payload.time) <= (now.date(), now.strftime("%H:%M")):
             raise HTTPException(422, "Укажите будущее время звонка")
         if item.appointment_at and item.appointment_at < now.date():
-            item.appointment_at = None
+            item.appointment_at = item.appointment_time = None
             item.appointment_confirmed_at = None
         item.next_call_at = payload.day
         item.next_call_time = payload.time
@@ -1775,7 +1797,9 @@ def record_followup_result(db: Session, user: User, questionnaire_id: UUID, payl
         if item.appointment_at and item.appointment_at < now.date():
             item.no_show_count = (item.no_show_count or 0) + 1
         item.assigned_manager_id = manager.id
+        validate_appointment(payload.day, payload.time)
         item.appointment_at = payload.day
+        item.appointment_time = payload.time
         item.appointment_confirmed_at = now.astimezone(timezone.utc)
         item.lead_status = LeadStatus.IN_PROGRESS
         item.next_call_at = item.next_call_time = None
@@ -1826,7 +1850,7 @@ def confirm_visit(db: Session, user: User, questionnaire_id: UUID) -> ClientQues
             organization_id=item.organization_id,
             kind="lead_appointment",
             title=f"{lead_title(item)} подтвердил визит",
-            body=f"{item.appointment_at:%d.%m.%Y}{note}",
+            body=f"{item.appointment_at:%d.%m.%Y}{' · ' + item.appointment_time + ' МСК' if item.appointment_time else ''}{note}",
             link=f"/questionnaires/{item.id}",
             questionnaire_id=item.id,
             actor=user,
@@ -1899,6 +1923,7 @@ def rebook_visit(
         _stop_lost_lead(db, item, item.unqualified_at)
         db.commit()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Вторая неявка — лид закрыт")
+    validate_appointment(payload.appointment_at, payload.appointment_time)
     if payload.appointment_at < local_today():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1912,6 +1937,7 @@ def rebook_visit(
         )
     item.no_show_count = (item.no_show_count or 0) + 1
     item.appointment_at = payload.appointment_at
+    item.appointment_time = payload.appointment_time
     item.appointment_note = payload.appointment_note
     item.appointment_confirmed_at = None
     _remember_operator(item, user)
@@ -2114,6 +2140,7 @@ def update_questionnaire(
             )
     old_name = item.full_name
     old_appointment = item.appointment_at
+    old_time = item.appointment_time
     if item.pool_intake or item.civil_case_id is not None:
         if "client_id" in payload.model_fields_set and payload.client_id != item.client_id:
             raise HTTPException(status_code=409, detail="Привязку лида меняет только операция конверсии")
@@ -2145,8 +2172,9 @@ def update_questionnaire(
     item.weapon_details = payload.weapon_details
     item.notes = payload.notes
     item.filled_date = payload.filled_date
-    item.appointment_at = payload.appointment_at
-    item.appointment_note = payload.appointment_note
+    _set_visit_fields(item, payload)
+    if old_appointment != item.appointment_at or old_time != item.appointment_time:
+        item.appointment_confirmed_at = None
     item.debts = [row.model_dump(mode="json") for row in payload.debts]
     if payload.assets is not None:
         item.assets = [row.model_dump(mode="json") for row in payload.assets]
@@ -2173,7 +2201,7 @@ def update_questionnaire(
             title="Удалённый менеджер обновил анкету",
             collapse=True,
         )
-    elif item.appointment_at is not None and item.appointment_at != old_appointment:
+    elif item.appointment_at is not None and (item.appointment_at != old_appointment or old_time != item.appointment_time):
         _notify_office_appointment(db, item, user)
     db.commit()
     db.refresh(item)
@@ -2205,7 +2233,7 @@ def _notify_assigned_manager_about_appointment(
         organization_id=item.organization_id,
         kind="lead_appointment",
         title=f"{lead_title(item)} записан на приём",
-        body=f"{item.appointment_at:%d.%m.%Y}{note}",
+        body=f"{item.appointment_at:%d.%m.%Y}{' · ' + item.appointment_time + ' МСК' if item.appointment_time else ''}{note}",
         link=f"/questionnaires/{item.id}",
         questionnaire_id=item.id,
         actor=user,
@@ -2480,7 +2508,7 @@ def mark_questionnaire_unqualified(
     item.unqualified_at = datetime.now(timezone.utc)
     item.unqualified_by_id = user.id
     item.next_call_at = None
-    item.appointment_at = None
+    item.appointment_at = item.appointment_time = None
     item.appointment_note = None
     log_audit(
         db,
@@ -2510,6 +2538,7 @@ def set_questionnaire_appointment(
             detail="Сначала верните лид в работу",
         )
     old_appointment = item.appointment_at
+    old_time = item.appointment_time
     if (
         user.role == UserRole.OPERATOR
         and old_appointment is not None
@@ -2521,13 +2550,12 @@ def set_questionnaire_appointment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="После неявки дату меняет перезапись",
         )
-    item.appointment_at = payload.appointment_at
-    item.appointment_note = payload.appointment_note
-    if item.appointment_at != old_appointment:
+    _set_visit_fields(item, payload)
+    if item.appointment_at != old_appointment or old_time != item.appointment_time:
         item.appointment_confirmed_at = None
     if item.appointment_at and item.lead_status == LeadStatus.NEW:
         item.lead_status = LeadStatus.IN_PROGRESS
-    if item.appointment_at is not None and item.appointment_at != old_appointment:
+    if item.appointment_at is not None and (item.appointment_at != old_appointment or old_time != item.appointment_time):
         if user.role == UserRole.AGENT:
             notify_office_about_agent_lead(
                 db,
@@ -2566,7 +2594,7 @@ STAGE_UNQUALIFY_REASON = "Перетащили с воронки"
 
 
 def _clear_visit_fields(item: ClientQuestionnaire) -> None:
-    item.appointment_at = None
+    item.appointment_at = item.appointment_time = None
     item.appointment_note = None
     item.appointment_confirmed_at = None
 
@@ -2609,6 +2637,8 @@ def move_desk_lead(db: Session, user: User, questionnaire_id: UUID, payload: Des
         not payload.time or (payload.day == now.date() and payload.time <= now.strftime("%H:%M"))
     )):
         raise HTTPException(422, "Выберите актуальную дату и будущее время звонка")
+    if visit:
+        validate_appointment(payload.day, payload.time)
     old_visit = item.appointment_at
     old = f"visit={old_visit}, call={item.next_call_at} {item.next_call_time}, status={item.lead_status.value}"
     if visit:
@@ -2639,15 +2669,17 @@ def move_desk_lead(db: Session, user: User, questionnaire_id: UUID, payload: Des
     if visit and old_visit and old_visit < now.date() and not lost:
         item.no_show_count = (item.no_show_count or 0) + 1
     item.lead_status = LeadStatus.IN_PROGRESS
+    visit_changed = old_visit != payload.day or item.appointment_time != payload.time
     item.appointment_at = payload.day if visit else None
-    if not visit or old_visit != payload.day:
+    item.appointment_time = payload.time if visit else None
+    if not visit or visit_changed:
         item.appointment_confirmed_at = None
     item.next_call_at = None if visit else payload.day
     item.next_call_time = None if visit else payload.time
     _remember_operator(item, user)
     if not visit and not item.followup_by_id and not item.followup_requested_at:
         item.followup_requested_at = datetime.now(timezone.utc)
-    if visit and old_visit != payload.day:
+    if visit and visit_changed:
         _notify_assigned_manager_about_appointment(db, item, user)
     log_audit(
         db, user=user, entity_type="client_questionnaire", entity_id=item.id,
@@ -2710,6 +2742,7 @@ def move_questionnaire_stage(
         manager_id = _stage_manager_id(db, user, item)
         item.assigned_manager_id = manager_id
         item.appointment_at = tomorrow
+        item.appointment_time = None
         item.appointment_note = None
         item.appointment_confirmed_at = None
         item.next_call_at = None
@@ -3049,6 +3082,8 @@ def to_questionnaire_brief(item: ClientQuestionnaire, *, pool_list: bool = False
         last_call_at=item.last_call_at,
         call_attempts=item.call_attempts or 0,
         appointment_at=item.appointment_at,
+        appointment_time=item.appointment_time,
+        appointment_kind=item.appointment_kind,
         appointment_note=item.appointment_note,
         appointment_confirmed_at=item.appointment_confirmed_at,
         showed_at=item.showed_at,

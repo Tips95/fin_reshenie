@@ -11,6 +11,9 @@ from app.models.enums import CivilCaseDocumentKind, CivilCaseStage
 
 class CivilCase(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "civil_cases"
+    appointment_at: Mapped[date | None] = mapped_column(Date, index=True)
+    appointment_time: Mapped[str | None] = mapped_column(String(5))
+    appointment_note: Mapped[str | None] = mapped_column(Text)
 
     questionnaire_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("client_questionnaires.id", ondelete="RESTRICT"), unique=True, index=True

@@ -73,7 +73,14 @@ function createQuery<T>(load: () => Promise<T>, interval: number, onIdle?: () =>
     };
   }
 
-  return { subscribe, refresh: invalidate, snapshot: () => state, initial: () => initial };
+  function patch(change: (data: T) => T) {
+    if (state.data === null) return;
+    if (running) invalidated = true;
+    state = { ...state, data: change(state.data) };
+    listeners.forEach(listener => listener());
+  }
+
+  return { subscribe, refresh: invalidate, patch, snapshot: () => state, initial: () => initial };
 }
 
 type QueryStore<T> = ReturnType<typeof createQuery<T>>;
@@ -109,7 +116,12 @@ export function useLeadPool(enabled = true) {
     }
     return pool;
   }, [key]);
-  return useQuery(store, Boolean(key));
+  const query = useQuery(store, Boolean(key));
+  return {
+    ...query,
+    updateLead: (lead: QuestionnaireBrief) => store.patch(rows =>
+      rows.map(row => row.id === lead.id ? { ...row, ...lead } : row)),
+  };
 }
 
 export function LeadRefreshError({

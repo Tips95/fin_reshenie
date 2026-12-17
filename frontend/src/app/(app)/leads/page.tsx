@@ -13,6 +13,7 @@ import { fieldClass } from "@/modules/questionnaires/form-ui";
 import { LeadPoolQueue } from "@/modules/questionnaires/LeadPoolQueue";
 import { LeadVisitModal } from "@/modules/questionnaires/LeadVisitModal";
 import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
+import { OfficeAppointment } from "@/modules/questionnaires/OfficeAppointment";
 import { SalesNav } from "@/modules/questionnaires/SalesNav";
 import { notifyLeadChange } from "@/modules/questionnaires/useLeadPool";
 
@@ -67,7 +68,7 @@ export default function LeadsPage() {
 
   const subtitle = supervises
     ? "На принятие 20 минут. Закрепите лид за менеджером, чтобы он не перешёл дальше."
-    : "На принятие 20 минут. Закрепите лид, если берёте его в работу, иначе он уйдёт другому.";
+    : "Нажмите «Принять в работу» в течение 20 минут. Итог звонка можно записать позже.";
 
   const moveChoices = managers.filter(
     (person) =>
@@ -90,7 +91,6 @@ export default function LeadsPage() {
         {accepting ? (
           <AcceptLeadForm
             key={accepting.id}
-            repeat={Boolean(accepting.pool_accepted_at)}
             busy={busyId === accepting.id}
             onSubmit={(payload) => {
               const lead = accepting;
@@ -285,7 +285,7 @@ export default function LeadsPage() {
         </Modal>
       ) : null}
       <SalesNav active="incoming" />
-      <PageHeader title="Входящие" subtitle={subtitle} />
+      <PageHeader title="Входящие" subtitle={subtitle} action={user && ["manager", "head_manager", "owner"].includes(user.role) ? <OfficeAppointment /> : undefined} />
       <LeadPoolQueue
         actions={(lead) => (
           <>
@@ -294,7 +294,6 @@ export default function LeadsPage() {
                 {!lead.pool_accepted_at && lead.lead_status !== "unqualified" && lead.lead_status !== "converted" ? (
                   <Button
                     size="sm"
-                    variant="secondary"
                     disabled={Boolean(busyId)}
                     onClick={() => {
                       void run(lead.id, async () => {
@@ -303,10 +302,10 @@ export default function LeadsPage() {
                       });
                     }}
                   >
-                    Закрепить
+                    {busyId === lead.id ? "Принимаем…" : "Принять в работу"}
                   </Button>
                 ) : null}
-                <Button size="sm" disabled={Boolean(busyId)} onClick={() => setAccepting(lead)}>
+                <Button size="sm" variant={lead.pool_accepted_at ? "primary" : "secondary"} disabled={Boolean(busyId)} onClick={() => setAccepting(lead)}>
                   Итог звонка
                 </Button>
               </>

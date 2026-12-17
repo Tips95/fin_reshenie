@@ -101,6 +101,10 @@ def _add_missing_columns(table: str, columns: list[tuple[str, str]]) -> None:
 def ensure_schema_updates() -> None:
     """Добавляет новые колонки в существующую локальную SQLite без полного сброса."""
     inspector = inspect(engine)
+    if engine.dialect.name == "sqlite":
+        _add_missing_columns("client_questionnaires", [("appointment_time", "VARCHAR(5)"), ("appointment_kind", "VARCHAR(16)")])
+        _add_missing_columns("civil_cases", [("appointment_at", "DATE"), ("appointment_time", "VARCHAR(5)"), ("appointment_note", "TEXT")])
+        _add_missing_columns("push_deliveries", [("appointment_notification_id", "CHAR(32)")])
     if inspector.has_table("payments"):
         columns = {column["name"] for column in inspector.get_columns("payments")}
         if "is_refund" not in columns:

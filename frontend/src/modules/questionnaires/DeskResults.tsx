@@ -43,7 +43,7 @@ export function FollowupDialog({ item, close, saved }: {
         await questionnairesApi.followupResult(item.id, {
           result, comment, requested_at: item.followup_requested_at,
           day: callback ? callbackDay : visit ? visitDay : undefined,
-          time: callback ? time : undefined, manager_id: needsManager ? manager : undefined,
+          time: callback || visit ? time : undefined, manager_id: needsManager ? manager : undefined,
         });
         notifyLeadChange();
         saved();
@@ -66,6 +66,7 @@ export function FollowupDialog({ item, close, saved }: {
         <FormField label="Время по Москве"><Input type="time" required value={time} onChange={e => setTime(e.target.value)} /></FormField>
       </div>}
       {visit && <>
+        <FormField label="Время встречи (МСК)"><Input type="time" required value={time} onChange={e => setTime(e.target.value)} /></FormField>
         <FormField label="Клиент подтвердил дату визита">
           <Input type="date" min={todayIsoDate()} required value={visitDay} onChange={e => setVisitDay(e.target.value)} />
         </FormField>

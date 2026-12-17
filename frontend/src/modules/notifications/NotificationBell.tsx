@@ -226,13 +226,13 @@ export function NotificationBell() {
                       </summary>
                       {today.map((item) => (
                         <button
-                          key={item.questionnaire_id}
+                          key={item.link}
                           type="button"
                           onClick={() => openAppointment(item)}
                           className="block w-full border-t border-brand-100 px-3 py-2.5 text-left hover:bg-brand-50"
                         >
                           <p className="break-words text-[13px] font-medium leading-snug text-foreground">
-                            {item.full_name}
+                            {item.appointment_time && <strong>{item.appointment_time} · </strong>}{item.full_name}
                             {item.needs_confirm ? " · подтвердить" : ""}
                           </p>
                           <p className="mt-0.5 break-words text-xs leading-snug text-muted">

@@ -334,3 +334,79 @@ def test_workspace_migration_roundtrip():
         migration["downgrade"]()
         assert not inspect(connection).get_table_names()
     engine.dispose()
+
+
+def test_timed_lead_reminder_midnight_reassignment_and_cancel(office, monkeypatch):
+    from app.core.time import LOCAL_TZ
+    from app.models.notification import Notification
+    from app.models.push_subscription import PushDelivery, PushSubscription
+    from app.schemas.questionnaire import QuestionnaireCreate, QuestionnaireAppointmentRequest
+    from app.services import appointment_reminders as reminders
+    from app.services.questionnaires import create_questionnaire, set_questionnaire_appointment, to_questionnaire_response
+
+    o = office
+    day = local_today() + timedelta(days=2)
+    start = datetime.combine(day, datetime.min.time(), LOCAL_TZ) + timedelta(minutes=20)
+    clock = start - timedelta(minutes=61)
+    monkeypatch.setattr(reminders, "local_now", lambda: clock)
+    o.db.add(PushSubscription(user_id=o.user.id, endpoint="https://example.test", p256dh="x",
+                              auth="x", created_at=clock))
+    item = create_questionnaire(o.db, o.user, QuestionnaireCreate(
+        full_name="Ирина", phone="+79999991122", notes="Вопрос", appointment_at=day,
+        appointment_time="00:20", appointment_kind="civil"))
+    assert to_questionnaire_response(item).appointment_time == "00:20"
+    assert item.assigned_manager_id == o.user.id
+    events = select(Notification).where(Notification.kind == reminders.KIND, Notification.read_at.is_(None))
+    reminders.sync_appointments(o.db)
+    assert not o.db.scalar(events)
+    clock += timedelta(minutes=1)
+    reminders.sync_appointments(o.db)
+    reminders.sync_appointments(o.db, o.user.id)
+    assert o.db.scalars(events).one().recipient_id == o.user.id
+    job = o.db.scalars(select(PushDelivery)).one()
+    assert reminders.current_push_link(o.db, job) == f"/questionnaires/{item.id}"
+    set_questionnaire_appointment(o.db, o.user, item.id, QuestionnaireAppointmentRequest(
+        appointment_at=day, appointment_time="00:25"))
+    assert not reminders.current_push_link(o.db, job)
+    reminders.sync_appointments(o.db)
+    assert not o.db.scalar(events)
+    item.assigned_manager_id = o.other_manager.id
+    o.db.commit()
+    clock += timedelta(minutes=5)
+    reminders.sync_appointments(o.db)
+    assert o.db.scalars(events).one().recipient_id == o.other_manager.id
+    set_questionnaire_appointment(o.db, o.other_manager, item.id, QuestionnaireAppointmentRequest())
+    reminders.sync_appointments(o.db)
+    assert not o.db.scalar(events)
+
+
+def test_timed_civil_case_reminder(office, monkeypatch):
+    from app.core.time import LOCAL_TZ
+    from app.models.notification import Notification
+    from app.services import appointment_reminders as reminders
+    from app.services.notifications import list_today_appointments, today_appointment_count
+    from app.schemas.civil_case import CivilCaseUpdate
+    from app.services.civil_cases import update_civil_case, to_civil_case_response
+
+    o = office
+    day = local_today() + timedelta(days=1)
+    now = datetime.combine(day, datetime.min.time(), LOCAL_TZ) + timedelta(hours=10)
+    monkeypatch.setattr(reminders, "local_now", lambda: now)
+    monkeypatch.setattr("app.services.notifications.local_today", lambda: day)
+    case = CivilCase(organization_id=o.org.id, concluding_manager_id=o.user.id, appeal_date=day,
+                     full_name="Иван Петров", subject="Спор", phone="+79999991111")
+    o.db.add(case)
+    o.db.commit()
+    case = update_civil_case(o.db, o.user, case.id, CivilCaseUpdate(
+        appointment_at=day, appointment_time="10:30", appointment_note="Документы"))
+    assert to_civil_case_response(case).appointment_time == "10:30"
+    assert today_appointment_count(o.db, o.user) == 1
+    assert list_today_appointments(o.db, o.user)[0].link == f"/civil-cases/{case.id}"
+    assert not list_today_appointments(o.db, o.other_manager)
+    reminders.sync_appointments(o.db)
+    notice = o.db.scalars(select(Notification).where(Notification.kind == reminders.KIND)).one()
+    assert notice.recipient_id == o.user.id
+    assert notice.link == f"/civil-cases/{case.id}"
+    now += timedelta(minutes=30)
+    reminders.sync_appointments(o.db)
+    assert notice.read_at

@@ -286,3 +286,29 @@ def test_unsupported_endpoints_rejected_including_legacy(data, send, endpoint):
     db.commit()
     assert not api.push_test(api.PushUnsubscribe(endpoint=endpoint), user, db).sent
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_visit_push_contains_only_time_and_link(data, send, monkeypatch, cancel):
+    from app.core.time import LOCAL_TZ
+    from app.services import appointment_reminders as reminders
+    db, user, lead = data
+    now = NOW.astimezone(LOCAL_TZ)
+    monkeypatch.setattr(reminders, "local_now", lambda: now)
+    start = now + timedelta(minutes=45)
+    lead.appointment_at = start.date()
+    lead.appointment_time = start.strftime("%H:%M")
+    lead.appointment_note = "private-note"
+    db.commit()
+    reminders.sync_appointments(db)
+    if cancel:
+        lead.appointment_at = lead.appointment_time = None
+        db.commit()
+    assert push.process_web_push(db)
+    if cancel:
+        send.assert_not_called()
+        return
+    payload = json.loads(send.call_args.kwargs["data"])
+    assert payload["link"] == f"/questionnaires/{lead.id}"
+    assert payload["appointment_time"] == lead.appointment_time
+    assert all(value not in str(payload) for value in (lead.full_name, lead.notes, lead.appointment_note))

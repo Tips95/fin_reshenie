@@ -32,7 +32,7 @@ export function DeskMoveDialog({ item, initial, onClose }: {
         setBusy(true);
         setError("");
         try {
-          await questionnairesApi.moveDesk(item.id, { stage, day, time: visit ? undefined : time,
+          await questionnairesApi.moveDesk(item.id, { stage, day, time,
             manager_id: needsManager ? manager : undefined });
           notifyLeadChange();
           onClose();
@@ -52,9 +52,9 @@ export function DeskMoveDialog({ item, initial, onClose }: {
         <FormField label={visit ? "Дата визита" : "Дата звонка"}>
           <Input type="date" min={todayIsoDate()} required value={day} onChange={(e) => setDay(e.target.value)} />
         </FormField>
-        {!visit && <FormField label="Время звонка по Москве">
+        <FormField label="Время по Москве">
           <Input type="time" required value={time} onChange={(e) => setTime(e.target.value)} />
-        </FormField>}
+        </FormField>
         {needsManager && <>
           <LeadRefreshError query={managers} />
           <FormField label="Менеджер">

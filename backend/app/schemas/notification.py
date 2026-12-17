@@ -16,7 +16,8 @@ class NotificationResponse(BaseModel):
 
 
 class TodayAppointment(BaseModel):
-    questionnaire_id: UUID
+    questionnaire_id: UUID | None = None
+    appointment_time: str | None = None
     full_name: str
     phone: str
     appointment_note: str | None

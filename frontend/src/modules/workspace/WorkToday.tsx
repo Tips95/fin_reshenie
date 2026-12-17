@@ -1,5 +1,7 @@
 "use client";
 
+import { useMoscowToday } from "@/lib/useMoscowToday";
+
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
@@ -7,7 +9,7 @@ import { Badge, Button, Card } from "@/components/ui";
 import { apiFetch, questionnairesApi } from "@/lib/api-client";
 import type { QuestionnaireBrief } from "@/lib/types";
 import { DeskMoveDialog } from "../questionnaires/DeskMoveDialog";
-import { formatDate, todayIsoDate } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 import { isRemoteAgent } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
@@ -33,7 +35,7 @@ function PersonalWork() {
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [reload, setReload] = useState(0);
-  const today = todayIsoDate();
+  const today = useMoscowToday();
   const [period, setPeriod] = useState("all");
   const periods = [
     { key: "all", label: "Все дела", rows: items ?? [] },
@@ -50,7 +52,7 @@ function PersonalWork() {
       .then((data) => { if (!controller.signal.aborted) setItems(data); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload, today]);
 
   return (
     <Card className="p-3">

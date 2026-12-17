@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -492,6 +492,15 @@ class TestLeadPipeline:
         assert item.appointment_note == "Подойдёт после обеда"
         assert item.lead_status == LeadStatus.IN_PROGRESS
         assert [row.id for row in list_questionnaires(db, user, appointment_due=True)] == [item.id]
+        item.appointment_at = visit - timedelta(days=1)
+        db.commit()
+        assert list_questionnaires(db, user, appointment_due=True) == []
+        item.appointment_at = visit
+        item.showed_at = datetime.now(timezone.utc)
+        db.commit()
+        assert list_questionnaires(db, user, appointment_due=True) == []
+        item.showed_at = None
+        db.commit()
 
         item = set_questionnaire_appointment(
             db,

@@ -1,6 +1,9 @@
 "use client";
 
+import { useMoscowToday } from "@/lib/useMoscowToday";
+
 import { useState } from "react";
+import { notifyLeadChange } from "./useLeadPool";
 
 import { Badge, Button, FormField, Input, Select } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
@@ -12,7 +15,6 @@ import {
   isLeadAppointmentDue,
   leadStatusLabel,
   leadStatusTone,
-  todayIsoDate,
 } from "@/lib/format";
 import type { LeadActionKind } from "@/modules/questionnaires/LeadActionModal";
 import type { LeadManagerOption, Questionnaire } from "@/lib/types";
@@ -40,12 +42,13 @@ export function LeadPanel({
   const [busy, setBusy] = useState(false);
   const [rebookOpen, setRebookOpen] = useState(false);
   const [rebookDate, setRebookDate] = useState(addDaysIsoDate(1));
+  const [rebookTime, setRebookTime] = useState(item.appointment_time || "");
   const [rebookNote, setRebookNote] = useState(item.appointment_note ?? "");
   const [rebookManager, setRebookManager] = useState(item.assigned_manager_id ?? "");
   const converted = item.lead_status === "converted";
-  const appointmentDue = isLeadAppointmentDue(item);
+  const today = useMoscowToday();
+  const appointmentDue = isLeadAppointmentDue(item, today);
   const appointmentDay = item.appointment_at?.slice(0, 10) ?? "";
-  const today = todayIsoDate();
   const openLead = item.lead_status !== "converted" && item.lead_status !== "unqualified";
   const controlsDesk = visitRole === "operator" || visitRole === "owner";
   const missed =
@@ -110,6 +113,7 @@ export function LeadPanel({
     setBusy(true);
     try {
       onUpdated(await questionnairesApi.pinPool(item.id));
+      notifyLeadChange();
     } catch (error) {
       onError(error instanceof ApiRequestError ? error.message : "Не удалось закрепить лид");
     } finally {
@@ -138,7 +142,7 @@ export function LeadPanel({
                 : "text-xs font-semibold text-brand-700"
             }
           >
-            Приём {formatDate(item.appointment_at)}
+            {item.appointment_kind === "civil" ? "Гражданское дело · " : ""}Приём {formatDate(item.appointment_at)} {item.appointment_time}
             {appointmentDue ? " · сегодня" : ""}
           </span>
         ) : null}
@@ -150,7 +154,7 @@ export function LeadPanel({
             ? "Визит после дожима отмечен. Начисления за визит и договор учитываются отдельно."
             : "Пришёл с первой даты без подтверждения. Менеджеру 10 000 ₽."}
         </p>
-      ) : item.appointment_confirmed_at ? (
+      ) : item.appointment_confirmed_at && appointmentDay >= today ? (
         <p className="text-xs font-semibold text-brand-700">Визит подтверждён, офис ждёт.</p>
       ) : missed ? (
         <p className="rounded-lg bg-status-danger-bg px-3 py-2 text-xs leading-snug text-status-danger-text">
@@ -191,6 +195,9 @@ export function LeadPanel({
                   onChange={(event) => setRebookDate(event.target.value)}
                 />
               </FormField>
+              <FormField label="Время (МСК)">
+                <Input type="time" value={rebookTime} onChange={e => setRebookTime(e.target.value)} />
+              </FormField>
               <FormField label="Менеджер">
                 <Select value={rebookManager} onChange={(event) => setRebookManager(event.target.value)}>
                   <option value="">Выберите</option>
@@ -208,11 +215,12 @@ export function LeadPanel({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={busy || !rebookDate || !rebookManager}
+                  disabled={busy || !rebookDate || !rebookTime || !rebookManager}
                   onClick={() =>
                     void runVisit(() =>
                       questionnairesApi.rebookVisit(item.id, {
                         appointment_at: rebookDate,
+                        appointment_time: rebookTime,
                         appointment_note: rebookNote,
                         manager_id: rebookManager,
                       }),
@@ -318,8 +326,8 @@ export function LeadPanel({
         <p className="text-xs text-muted">Закреплён за менеджером и не уйдёт по таймеру.</p>
       ) : null}
       {item.pool_intake && openLead && !item.pool_accepted_at && item.assigned_manager_id === user?.id ? (
-        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void pin()}>
-          {busy ? "Закрепление..." : "Закрепить за собой"}
+        <Button type="button" size="sm" disabled={busy} onClick={() => void pin()}>
+          {busy ? "Принимаем…" : "Принять в работу"}
         </Button>
       ) : null}
 

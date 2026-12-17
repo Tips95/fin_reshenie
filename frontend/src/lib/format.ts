@@ -53,24 +53,21 @@ export function digitsOnly(value: string): string {
   return value.replace(/\D/g, "");
 }
 
+const moscowDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Moscow",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 export function todayIsoDate(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Moscow",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  // Mobile browsers can use different field orders and separators for en-CA.
+  const parts = moscowDate.formatToParts(new Date());
+  return ["year", "month", "day"].map(type => parts.find(part => part.type === type)!.value).join("-");
 }
 
-/** Calendar day in Moscow, shifted by `deltaDays` from today (negative = past). */
 export function moscowIsoDateOffset(deltaDays: number): string {
-  const now = new Date();
-  const moscowNow = new Date(now.toLocaleString("en-US", { timeZone: "Europe/Moscow" }));
-  moscowNow.setDate(moscowNow.getDate() + deltaDays);
-  const year = moscowNow.getFullYear();
-  const month = String(moscowNow.getMonth() + 1).padStart(2, "0");
-  const day = String(moscowNow.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return addDaysIsoDate(deltaDays, todayIsoDate());
 }
 
 export function isLeadCallbackDue(item: {
@@ -84,10 +81,11 @@ export function isLeadCallbackDue(item: {
 export function isLeadAppointmentDue(item: {
   lead_status: string;
   appointment_at: string | null;
-}): boolean {
-  if (!item.appointment_at) return false;
+  showed_at?: string | null;
+}, today = todayIsoDate()): boolean {
+  if (!item.appointment_at || item.showed_at) return false;
   if (item.lead_status === "converted" || item.lead_status === "unqualified") return false;
-  return item.appointment_at.slice(0, 10) <= todayIsoDate();
+  return item.appointment_at.slice(0, 10) === today;
 }
 
 export function addDaysIsoDate(deltaDays: number, from = todayIsoDate()): string {

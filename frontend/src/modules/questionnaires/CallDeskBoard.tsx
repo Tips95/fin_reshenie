@@ -740,7 +740,7 @@ function WorkCard({
             {item.assigned_manager_name ? ` · ${item.assigned_manager_name}` : ""}
           </p>
         </div>
-        <span className={`rounded-md px-2 py-1 text-[11px] font-semibold ${statusClass}`}>{statusLabel}</span>
+        <span className={`rounded-md px-2 py-1 text-[11px] font-semibold ${statusClass}`}>{statusLabel}{appointmentDay && item.appointment_time ? " · " + item.appointment_time : ""}</span>
       </div>
 
       {compact ? (

@@ -49,6 +49,7 @@ class PushDelivery(Base, UUIDPrimaryKeyMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     # История переживает удаление подписки или анкеты; перед отправкой читаем обе заново.
     subscription_id: Mapped[uuid.UUID]
+    appointment_notification_id: Mapped[uuid.UUID | None]
     questionnaire_id: Mapped[uuid.UUID | None]
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

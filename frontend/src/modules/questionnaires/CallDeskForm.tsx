@@ -29,6 +29,7 @@ function emptyDraft() {
     situation: "",
     disposition: "booked" as Disposition,
     appointmentAt: addDaysIsoDate(1),
+    appointmentTime: "",
     appointmentNote: "",
     nextCallAt: addDaysIsoDate(1),
     managerId: "",
@@ -70,8 +71,8 @@ export function CallDeskForm() {
       setError("Выберите менеджера, к кому записать");
       return;
     }
-    if (draft.disposition === "booked" && !draft.appointmentAt) {
-      setError("Укажите дату приёма");
+    if (draft.disposition === "booked" && (!draft.appointmentAt || !draft.appointmentTime)) {
+      setError("Укажите дату и время приёма");
       return;
     }
     if (draft.disposition === "callback" && !draft.nextCallAt) {
@@ -91,6 +92,7 @@ export function CallDeskForm() {
         full_name: draft.fullName.trim(),
         situation,
         disposition: draft.disposition,
+        appointment_time: draft.disposition === "booked" ? draft.appointmentTime : null,
         appointment_at: draft.disposition === "booked" ? draft.appointmentAt : null,
         appointment_note:
           draft.disposition === "booked" ? draft.appointmentNote.trim() || null : null,
@@ -201,6 +203,9 @@ export function CallDeskForm() {
                 value={draft.appointmentAt}
                 onChange={(event) => patch({ appointmentAt: event.target.value })}
               />
+            </FormField>
+            <FormField label="Время встречи (МСК)" required>
+              <Input type="time" value={draft.appointmentTime} onChange={e => patch({ appointmentTime: e.target.value })} />
             </FormField>
             <FormField label="Менеджер" required>
               <Select

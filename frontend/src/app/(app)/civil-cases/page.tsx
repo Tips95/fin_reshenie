@@ -1,5 +1,7 @@
 "use client";
 
+import { OfficeAppointment } from "@/modules/questionnaires/OfficeAppointment";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -81,9 +83,12 @@ export default function CivilCasesPage() {
         }
         action={
           canCreate ? (
-            <Button type="button" onClick={() => router.push("/civil-cases/new")}>
+            <div className="flex flex-wrap items-center gap-2">
+            <OfficeAppointment civil />
+            <Button type="button" variant="secondary" onClick={() => router.push("/civil-cases/new")}>
               Новое дело
             </Button>
+            </div>
           ) : null
         }
       />
@@ -120,7 +125,7 @@ export default function CivilCasesPage() {
         <EmptyState
           action={
             canCreate ? (
-              <Button type="button" onClick={() => router.push("/civil-cases/new")}>
+              <Button type="button" variant="secondary" onClick={() => router.push("/civil-cases/new")}>
                 Завести дело
               </Button>
             ) : undefined
@@ -167,6 +172,7 @@ export default function CivilCasesPage() {
                   <td data-label="Дата обращения">{formatDate(item.appeal_date)}</td>
                   <td data-label="Предмет" className="max-w-[280px] truncate">
                     {item.subject}
+                    {item.appointment_at && <p className="text-xs text-brand-700">Приём {formatDate(item.appointment_at)} · {item.appointment_time}</p>}
                   </td>
                   <td data-label="Этап">
                     <Badge tone={stageTone(item.stage)}>{civilCaseStageLabel(item.stage)}</Badge>

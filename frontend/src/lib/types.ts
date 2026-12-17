@@ -906,6 +906,8 @@ export interface QuestionnaireBrief {
   last_call_at: string | null;
   call_attempts: number;
   appointment_at: string | null;
+  appointment_time?: string | null;
+  appointment_kind?: "civil" | "bankruptcy" | null;
   appointment_note: string | null;
   appointment_confirmed_at?: string | null;
   showed_at?: string | null;
@@ -1075,7 +1077,8 @@ export interface AppNotification {
 }
 
 export interface TodayAppointment {
-  questionnaire_id: string;
+  questionnaire_id: string | null;
+  appointment_time?: string | null;
   full_name: string;
   phone: string;
   appointment_note: string | null;
@@ -1271,6 +1274,9 @@ export interface CivilCasePayment {
 }
 
 export interface CivilCaseBrief {
+  appointment_at?: string | null;
+  appointment_time?: string | null;
+  appointment_note?: string | null;
   id: string;
   full_name: string;
   phone: string;

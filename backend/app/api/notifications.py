@@ -18,6 +18,7 @@ from app.services.notifications import (
     unread_count,
 )
 from app.services.overdues import OVERDUE_STAFF_ROLES, sync_promised_pay_notifications
+from app.services.appointment_reminders import ROLES, sync_appointments
 from app.services.work_reminders import sync_work_reminders
 
 router = APIRouter()
@@ -26,6 +27,8 @@ router = APIRouter()
 def _sync_reminders(db: Session, user: User) -> None:
     if user.role in OVERDUE_STAFF_ROLES:
         sync_promised_pay_notifications(db, organization_id=user.organization_id)
+    if user.role in ROLES:
+        sync_appointments(db, user.id)
     sync_work_reminders(db, user)
 
 
