@@ -11,6 +11,11 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1)
 
 
+class PasswordReset(BaseModel):
+    code: str = Field(max_length=80)
+    password: str = Field(max_length=128)
+
+
 class RegisterRequest(BaseModel):
     """Регистрация компании: название, логин и пароль. Имя руководителя
     необязательно — его можно заполнить позже в «Команде»."""

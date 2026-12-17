@@ -201,13 +201,16 @@ def work_today(db: Session, user: User) -> list[dict]:
             add(row, "Проверить обещанную оплату", row.promised_pay_date)
 
     if user.role == UserRole.CALL_CENTER and user.organization.feature_document_collection:
-        documents = select(Client.id, Client.full_name).where(
-            Client.engagement_stage == EngagementStage.DOCUMENT_COLLECTION,
-            Client.assigned_manager_id == user.id,
+        documents = select(Client.id, Client.full_name, Client.folder_status, Client.folder_check_on).where(
+            or_(Client.folder_status.in_(("collecting", "problem")),
+                and_(Client.folder_status.is_(None), Client.engagement_stage == EngagementStage.DOCUMENT_COLLECTION)),
+            or_(Client.folder_check_on.is_(None), Client.folder_check_on <= horizon),
             Client.status == ClientStatus.ACTIVE,
-        ).order_by(Client.created_at).limit(12)
+        ).order_by(Client.folder_check_on.asc().nulls_last(), Client.folder_status.desc().nulls_last(),
+                   Client.created_at.desc()).limit(12)
         for row in db.execute(apply_client_visibility_filter(documents, user)):
-            add(row, "Сбор документов")
+            add(row, "Проверить проблему по папке" if row.folder_status == "problem" else "Сбор документов",
+                row.folder_check_on)
 
     if user.role in CIVIL_READERS:
         cases = select(CivilCase.id, CivilCase.full_name).where(

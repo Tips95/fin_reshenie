@@ -8,6 +8,7 @@ from app.models.user import User
 from app.schemas.agent import AgentRegisterRequest, AgentSignupInfo
 from app.schemas.auth import (
     LoginRequest,
+    PasswordReset,
     RefreshRequest,
     RegisterRequest,
     TokenResponse,
@@ -15,6 +16,7 @@ from app.schemas.auth import (
 )
 from app.schemas.organization import organization_features
 from app.services.accounts import register_organization
+from app.services.password_recovery import reset_password
 from app.services.agents import (
     find_signup_organization,
     inactive_agent_login_message,
@@ -44,6 +46,11 @@ def _user_response(user: User) -> UserResponse:
         is_active=user.is_active,
         is_agent_curator=user.is_agent_curator,
     )
+
+
+@router.post("/reset-password", status_code=204)
+def post_reset_password(payload: PasswordReset, db: Session = Depends(get_db)) -> None:
+    reset_password(db, payload)
 
 
 @router.post("/login", response_model=TokenResponse)

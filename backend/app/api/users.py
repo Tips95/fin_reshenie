@@ -2,7 +2,7 @@ import secrets
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,7 @@ from app.schemas.user import UserCreate, UserResponse, UserUpdate
 from app.services.access import get_organization_user
 from app.services.accounts import assert_contacts_available
 from app.services.agents import CURATOR_ROLES
+from app.services.password_recovery import issue_recovery
 from app.services.audit import log_audit
 from app.services.client_duplicates import phones_equivalent
 
@@ -65,6 +66,17 @@ def _get_live_user(db: Session, user_id: UUID, current_user: User) -> User:
     if user.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь удалён")
     return user
+
+
+@router.post("/{user_id}/password-recovery")
+def create_password_recovery(
+    user_id: UUID,
+    response: Response,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return issue_recovery(db, current_user, _get_live_user(db, user_id, current_user))
 
 
 @router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -164,11 +176,16 @@ def update_user(
         )
 
     if "password" in updates:
-        updates["password_hash"] = get_password_hash(updates.pop("password"))
+        user.password_hash = get_password_hash(updates.pop("password"))
+        user.revoke_sessions()
+        log_audit(db, user=current_user, entity_type="user", entity_id=user.id,
+                  action=AuditAction.UPDATE, field_name="password_changed")
 
     for field, value in updates.items():
         old_value = getattr(user, field)
         if old_value != value:
+            if field in {"role", "is_active", "email", "phone"}:
+                user.revoke_sessions()
             log_audit(
                 db,
                 user=current_user,
@@ -226,6 +243,7 @@ def deactivate_user(
         return
 
     user.is_active = False
+    user.revoke_sessions()
     log_audit(
         db,
         user=current_user,

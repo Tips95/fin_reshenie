@@ -321,6 +321,8 @@ def set_agent_active(db: Session, user: User, agent_id: UUID, is_active: bool) -
     if agent.is_active != is_active:
         _audit(db, user, agent, "is_active", agent.is_active, is_active)
         agent.is_active = is_active
+        if not is_active:
+            agent.revoke_sessions()
         db.commit()
     return agent
 

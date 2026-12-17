@@ -336,6 +336,8 @@ export async function uploadFiles<T = unknown>(
 }
 
 export const authApi = {
+  resetPassword: (code: string, password: string) =>
+    apiFetch<void>("/auth/reset-password", { method: "POST", body: JSON.stringify({ code, password }) }),
   login: (login: string, password: string) =>
     apiFetch<TokenResponse>("/auth/login", {
       method: "POST",
@@ -568,6 +570,8 @@ export const tasksApi = {
 };
 
 export const usersApi = {
+  recovery: (id: string) =>
+    apiFetch<{ code: string; expires_at: string }>(`/users/${id}/password-recovery`, { method: "POST" }),
   list: () => apiFetch<User[]>(`/users?_=${Date.now()}`),
   create: (data: Record<string, unknown>) =>
     apiFetch<User>("/users", { method: "POST", body: JSON.stringify(data) }),
@@ -588,7 +592,7 @@ export const clientsApi = {
     name?: string;
     contract_month?: string;
     due_month?: string;
-    collection_view?: "active" | "paid" | "converted" | "all";
+    collection_view?: import("./client-list-filters").CollectionViewFilter;
     collection_paid_month?: string;
     sort_by?: string;
     sort_dir?: "asc" | "desc";
@@ -642,6 +646,8 @@ export const clientsApi = {
 };
 
 export const documentCollectionApi = {
+  folder: (id: string, data: { status: import("./types").FolderStatus; note: string; check_on: string | null }) =>
+    apiFetch<Client>(`/clients/${id}/folder`, { method: "PATCH", body: JSON.stringify(data) }),
   update: (
     clientId: string,
     data: {
@@ -1137,7 +1143,7 @@ export const exportsApi = {
     name?: string;
     contract_month?: string;
     due_month?: string;
-    collection_view?: "active" | "paid" | "converted" | "all";
+    collection_view?: import("./client-list-filters").CollectionViewFilter;
     sort_by?: string;
     sort_dir?: "asc" | "desc";
   }) =>

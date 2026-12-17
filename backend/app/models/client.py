@@ -112,6 +112,12 @@ class Client(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    folder_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    folder_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    folder_check_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    folder_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    folder_author: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     contact_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     contact_note_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),

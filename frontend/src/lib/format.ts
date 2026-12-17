@@ -257,11 +257,11 @@ export function documentCollectionStatusLabel(status: string): string {
 
 export function procedureStageLabel(stage: string): string {
   const labels: Record<string, string> = {
-    contract_signed: "Договор",
-    deposit: "Депозит",
-    financial_management: "Фин. управление",
-    court: "Суд",
-    completed: "Завершение",
+    contract_signed: "Договор заключён",
+    deposit: "Заявление подано в суд",
+    financial_management: "Признан банкротом",
+    court: "Рассмотрение в суде",
+    completed: "Дело завершено",
   };
   return labels[stage] ?? stage;
 }

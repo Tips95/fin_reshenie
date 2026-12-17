@@ -30,6 +30,8 @@ def office():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     app = FastAPI()
+    from app.api.clients import router as clients
+    app.include_router(clients, prefix="/clients")
     app.include_router(router, prefix="/workspace")
     with Session(engine, expire_on_commit=False) as db, TestClient(app, base_url="http://test/workspace/") as http:
         org, other = Organization(name="A"), Organization(name="B")
@@ -174,6 +176,86 @@ def test_draft_isolation_restore_clear_and_stale_saves(office):
     assert o.http.delete(path + "new", params={"version": updated.json()["version"]}).status_code == 204
     assert o.http.get(path + "new").json() is None
     assert o.http.put(path + "new", json={"data": {"client_id": str(o.mine.id)}}).status_code == 422
+
+
+def test_folder_groups_and_permissions(office):
+    from app.services.client_list import CollectionViewFilter, query_clients
+    from app.services.document_collection import create_document_collection
+
+    o = office
+    create_document_collection(o.db, o.mine.id)
+    o.db.commit()
+    url = f"http://test/clients/{o.mine.id}/folder"
+    data = {"status": "problem", "note": "Ждём справку", "check_on": str(local_today())}
+    assert o.http.patch(url, json=data).status_code == 403
+    o.user = o.users[UserRole.CALL_CENTER]
+
+    def group(view):
+        return query_clients(o.db, o.user, collection_view=CollectionViewFilter(view))
+
+    assert o.mine in group("review")
+    assert o.http.patch(f"http://test/clients/{o.foreign.id}/folder", json=data).status_code == 404
+    assert o.http.patch(url, json={"status": "problem", "note": "  "}).status_code == 422
+    response = o.http.patch(url, json=data)
+    assert response.status_code == 200 and response.json()["folder_note"] == data["note"]
+    assert o.mine in group("problem") and o.mine not in group("review")
+    assert o.http.get("today").json()[0]["due"] == str(local_today())
+    assert o.http.patch(url, json={"status": "handed"}).status_code == 200
+    assert o.mine in group("handed") and o.mine not in group("problem")
+    assert o.mine.folder_check_on is None
+    assert o.http.patch(url, json={"status": "collecting"}).status_code == 200
+    assert o.mine in group("active") and o.mine not in group("handed")
+    assert o.mine.engagement_stage == EngagementStage.BANKRUPTCY
+
+
+def test_payment_stages_and_rollback(office):
+    from app.models.enums import MandatoryPaymentStatus, ProcedureStage
+    from app.services.client_list import query_clients
+    from app.services.funnel import get_funnel_overview
+    from app.services.mandatory_payments import create_default_mandatory_payments
+    from app.services.procedure import stages_by_client
+
+    o = office
+    deposit, management, _ = create_default_mandatory_payments(o.mine.id)
+    deposit.planned_amount = 25000
+    management.planned_amount = 15000
+    o.db.add_all([deposit, management])
+    deposit.status = MandatoryPaymentStatus.PARTIAL
+    deposit.paid_amount = 10
+
+    def check(stage):
+        o.db.commit()
+        assert stages_by_client(o.db, [o.mine.id])[o.mine.id] == stage
+        assert o.mine in query_clients(o.db, o.user, procedure_stage=stage)
+        assert any(row.stage == stage and row.count for row in get_funnel_overview(o.db, o.user).stages)
+
+    check(ProcedureStage.CONTRACT_SIGNED)
+    deposit.status = MandatoryPaymentStatus.PAID
+    deposit.paid_amount = deposit.planned_amount
+    check(ProcedureStage.DEPOSIT)
+    management.status = MandatoryPaymentStatus.PAID
+    management.paid_amount = management.planned_amount
+    check(ProcedureStage.FINANCIAL_MANAGEMENT)
+    management.status = MandatoryPaymentStatus.PENDING
+    management.paid_amount = 0
+    check(ProcedureStage.DEPOSIT)
+    deposit.status = MandatoryPaymentStatus.PENDING
+    deposit.paid_amount = 0
+    check(ProcedureStage.CONTRACT_SIGNED)
+
+
+def test_folder_migration_preserves_existing_clients():
+    script = Path(__file__).parents[1] / "alembic" / "versions" / "b0c1d2e3f31_document_folders.py"
+    migration = run_path(str(script))
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        connection.exec_driver_sql("CREATE TABLE clients (id INTEGER PRIMARY KEY)")
+        connection.exec_driver_sql("INSERT INTO clients VALUES (1)")
+        migration["upgrade"]()
+        assert connection.exec_driver_sql("SELECT id, folder_status FROM clients").one() == (1, None)
+        migration["downgrade"]()
+        assert connection.exec_driver_sql("SELECT * FROM clients").one() == (1,)
+    engine.dispose()
 
 
 def test_workspace_migration_roundtrip():

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 import { BrandFooter, Button, Card, Input, LogoLockup } from "@/components/ui";
 import { authApi } from "@/lib/api-client";
+import { ResetPasswordForm } from "@/modules/auth/PasswordRecovery";
 import { legalHomePath } from "@/lib/organization-features";
 import { normalizeLoginValue, validateLogin } from "@/lib/validation";
 import { useAuth, getAuthErrorMessage } from "@/modules/auth/AuthProvider";
@@ -17,6 +18,20 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [agentSignupOpen, setAgentSignupOpen] = useState(false);
+  const [recovery, setRecovery] = useState<string | null>(null);
+  const [changed, setChanged] = useState(false);
+
+  useEffect(() => {
+    function readLink() {
+      const code = new URLSearchParams(window.location.hash.slice(1)).get("reset");
+      if (!code) return;
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+      setRecovery(code);
+    }
+    readLink();
+    window.addEventListener("hashchange", readLink);
+    return () => window.removeEventListener("hashchange", readLink);
+  }, []);
 
   useEffect(() => {
     if (!loading && user) {
@@ -56,11 +71,18 @@ export default function LoginPage() {
         <div className="mb-5 space-y-2.5">
           <LogoLockup />
           <p className="text-center text-sm font-semibold tracking-tight text-foreground">
-            Вход в систему
+            {recovery === null ? "Вход в систему" : "Восстановление пароля"}
           </p>
         </div>
 
+        {recovery !== null ? <ResetPasswordForm initial={recovery} key={recovery} back={done => {
+          setRecovery(null);
+          setPassword("");
+          setError(null);
+          setChanged(done);
+        }} /> : (
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          {changed && <p role="status" className="rounded-lg bg-brand-50 p-3 text-sm text-brand-800">Пароль изменён. Войдите с новым паролем.</p>}
           <div>
             <label className="mb-1 block text-xs font-semibold tracking-wide text-muted">
               Email или телефон
@@ -87,9 +109,11 @@ export default function LoginPage() {
           <Button type="submit" className="w-full" size="lg" disabled={submitting}>
             {submitting ? "Вход..." : "Войти"}
           </Button>
-        </form>
+          <button type="button" className="w-full text-center text-sm font-medium text-brand-700 hover:underline"
+            disabled={submitting} onClick={() => setRecovery("")}>Забыли пароль?</button>
+        </form>)}
 
-        {agentSignupOpen ? (
+        {agentSignupOpen && recovery === null ? (
           <div className="mt-5 space-y-2 border-t border-border pt-4">
             <p className="text-center text-xs text-muted">
               Хотите приводить клиентов и получать 5 000 ₽ за каждого?

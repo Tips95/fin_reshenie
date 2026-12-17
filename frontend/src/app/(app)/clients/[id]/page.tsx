@@ -82,6 +82,7 @@ import { paymentMethods } from "@/lib/format";
 import { ContractNumber } from "@/modules/workspace/ContractNumber";
 
 import dynamic from "next/dynamic";
+import { CaseProgress } from "@/modules/clients/DocumentFolder";
 import { ClientSummary } from "./ClientSummary";
 import type { ScheduleEditorState } from "./SchedulePaymentModal";
 
@@ -1456,11 +1457,11 @@ export default function ClientDetailPage() {
   ];
 
   const PROCEDURE_OPTIONS: Array<{ value: ProcedureStage; label: string }> = [
-    { value: "contract_signed", label: "Договор" },
-    { value: "deposit", label: "Депозит" },
-    { value: "financial_management", label: "Фин. управление" },
-    { value: "court", label: "Суд" },
-    { value: "completed", label: "Завершение" },
+    { value: "contract_signed", label: "Договор заключён" },
+    { value: "deposit", label: "Заявление подано в суд" },
+    { value: "court", label: "Рассмотрение в суде" },
+    { value: "financial_management", label: "Признан банкротом" },
+    { value: "completed", label: "Дело завершено" },
   ];
 
   async function handleClaimClient() {
@@ -2084,6 +2085,10 @@ export default function ClientDetailPage() {
         />
       )}
 
+      {effectiveTab === "overview" && detail && (
+        <CaseProgress key={detail.id} client={detail} canEdit={isOwner || isCollectionStaff} refresh={reloadClient} />
+      )}
+
       {effectiveTab === "overview" && detail && isBankruptcy ? (
         <Card className="p-2.5">
           <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3 xl:grid-cols-5">
@@ -2271,9 +2276,9 @@ export default function ClientDetailPage() {
                     </Select>
                   </FormField>
                   {isBankruptcy && isOwner && (
-                    <FormField label="Этап процедуры">
+                    <FormField label="Ручной этап до учёта платежей">
                       <Select
-                        value={client.procedure_stage}
+                        value={detail?.manual_procedure_stage ?? client.procedure_stage}
                         disabled={cardSaving === "procedure_stage"}
                         onChange={(e) =>
                           handleCardUpdate({ procedure_stage: e.target.value }, "procedure_stage")

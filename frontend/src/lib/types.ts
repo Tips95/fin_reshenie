@@ -114,7 +114,15 @@ export interface TokenResponse {
   token_type: string;
 }
 
+export type FolderStatus = "collecting" | "handed" | "problem";
+
 export interface Client {
+  folder_status?: FolderStatus | null;
+  folder_note?: string | null;
+  folder_author?: string | null;
+  folder_updated_at?: string | null;
+  folder_check_on?: string | null;
+  manual_procedure_stage?: ProcedureStage | null;
   id: string;
   organization_id: string;
   assigned_manager_id: string | null;

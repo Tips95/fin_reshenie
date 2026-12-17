@@ -37,6 +37,15 @@ class User(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    reset_digest: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    reset_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    session_nonce: Mapped[str | None] = mapped_column(String(32))
+
+    def revoke_sessions(self) -> None:
+        self.session_nonce = uuid.uuid4().hex
+        self.reset_digest = None
+        self.reset_expires_at = None
+
     role: Mapped[UserRole] = mapped_column(UserRoleType(), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     telegram: Mapped[str | None] = mapped_column(String(64), nullable=True)

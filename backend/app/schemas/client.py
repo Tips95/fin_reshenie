@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -54,6 +55,14 @@ class ClientUpdate(BaseModel):
         return validate_phone_optional(value)
 
 
+class FolderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    status: Literal["collecting", "handed", "problem"]
+    note: str = Field(default="", max_length=2000)
+    check_on: date | None = None
+
+
 class ClientResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -67,6 +76,12 @@ class ClientResponse(BaseModel):
     status: ClientStatus
     engagement_stage: EngagementStage
     procedure_stage: ProcedureStage
+    manual_procedure_stage: ProcedureStage | None = None
+    folder_status: str | None = None
+    folder_note: str | None = None
+    folder_check_on: date | None = None
+    folder_updated_at: datetime | None = None
+    folder_author: str | None = None
     is_deleted: bool
     created_at: datetime
     updated_at: datetime

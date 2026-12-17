@@ -199,6 +199,8 @@ def convert_client_to_bankruptcy(
     client.debt_amount = debt_amount
     client.contract_date = contract_date
     client.engagement_stage = EngagementStage.BANKRUPTCY
+    if not getattr(client, "folder_status", None):
+        client.folder_status = "collecting"
     client.procedure_stage = ProcedureStage.CONTRACT_SIGNED
 
     db.add_all(create_default_mandatory_payments(client.id))

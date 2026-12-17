@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { RecoveryButton } from "@/modules/auth/PasswordRecovery";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -665,6 +666,9 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                           <Button variant="secondary" onClick={() => startEdit(item)}>
                             Изменить
                           </Button>
+                          {item.is_active && (item.role === "manager" || item.role === "head_manager") && (
+                            <RecoveryButton id={item.id} name={item.full_name} />
+                          )}
                           {!isSelf && item.is_active && (
                             <Button variant="danger" onClick={() => handleDeactivate(item)}>
                               Деактивировать
@@ -736,6 +740,7 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                       <Badge tone={item.is_active ? "success" : "default"}>
                         {item.is_active ? "Работает" : "Отключён"}
                       </Badge>
+                      {item.is_active && <div className="mt-2"><RecoveryButton id={item.id} name={item.full_name} /></div>}
                     </td>
                   </tr>
                 ))}

@@ -7,6 +7,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Badge, Button, Card, EmptyState, FormField, Input, LoadingState, PageHeader, Pagination, PhoneInput, SectionTitle, Select, StatCard, Toast } from "@/components/ui";
 import { ApiRequestError, clientsApi, exportsApi, getDuplicateClientId, questionnairesApi, usersApi } from "@/lib/api-client";
 import { ClientArchive, FinancialReview } from "@/modules/clients/ClientArchive";
+import { FolderEditor, FolderSummary } from "@/modules/clients/DocumentFolder";
 import {
   buildClientListQuery,
   clientDetailHref,
@@ -14,7 +15,7 @@ import {
   type ClientListSortField,
   type CollectionViewFilter,
 } from "@/lib/client-list-filters";
-import { contractStaffLabel, formatDate, formatMoney, formatMonthLabel, formatShortName, isFullClient, statusLabel } from "@/lib/format";
+import { contractStaffLabel, formatDate, formatMoney, formatMonthLabel, formatShortName, isFullClient, procedureStageLabel, statusLabel } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { PHONE_PREFIX } from "@/lib/phone";
 import { consumeListRestore, markListRestore, rememberListQuery } from "@/lib/view-memory";
@@ -61,11 +62,11 @@ function EditablePhone({
 }
 
 const PROCEDURE_OPTIONS: Array<{ value: ProcedureStage; label: string }> = [
-  { value: "contract_signed", label: "Договор" },
-  { value: "deposit", label: "Депозит" },
-  { value: "financial_management", label: "Фин. управление" },
-  { value: "court", label: "Суд" },
-  { value: "completed", label: "Завершение" },
+  { value: "contract_signed", label: procedureStageLabel("contract_signed") },
+  { value: "deposit", label: procedureStageLabel("deposit") },
+  { value: "court", label: procedureStageLabel("court") },
+  { value: "financial_management", label: procedureStageLabel("financial_management") },
+  { value: "completed", label: procedureStageLabel("completed") },
 ];
 
 const STATUS_OPTIONS: Array<{ value: ClientStatus; label: string }> = [
@@ -116,7 +117,10 @@ function SortableTh({
 type ClientWorkspace = "collection" | "contracts";
 
 const COLLECTION_VIEW_OPTIONS: Array<{ value: CollectionViewFilter; label: string }> = [
-  { value: "active", label: "В работе" },
+  { value: "active", label: "На сборе" },
+  { value: "problem", label: "Переданные с проблемами" },
+  { value: "handed", label: "Переданные" },
+  { value: "review", label: "Уточнить передачу" },
   { value: "paid", label: "Оплатили сбор" },
   { value: "converted", label: "На банкротстве" },
   { value: "all", label: "Все" },
@@ -135,7 +139,7 @@ const WORKSPACE_CONFIG: Record<
 > = {
   collection: {
     title: "Сбор документов",
-    subtitle: "Клиенты на этапе сбора: оплата 10 000 / 13 000 ₽ до перевода на банкротство",
+    subtitle: "Подготовка папок для суда и контроль недостающих документов",
     engagementStage: "document_collection",
     emptyText: "Клиенты на этапе сбора не найдены",
   },
@@ -165,6 +169,7 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [folder, setFolder] = useState<Client | null>(null);
   const [totalClients, setTotalClients] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [dueMonthSummary, setDueMonthSummary] = useState<ClientDueMonthSummary | null>(null);
@@ -465,24 +470,18 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
   }
 
   function collectionStageBadge(client: Client | ClientBrief) {
-    if (client.engagement_stage === "bankruptcy") {
-      return <Badge tone="success">На банкротстве</Badge>;
-    }
-    if (isFullClient(client)) {
-      return (
-        <div className="flex flex-col gap-1">
-          {client.document_collection_status === "paid" ? (
-            <Badge tone="success">Оплачен сбор</Badge>
-          ) : (
-            <Badge tone="warning">Ожидает оплату</Badge>
-          )}
-          {client.document_collection_paid_date ? (
-            <span className="text-xs text-muted">{formatDate(client.document_collection_paid_date)}</span>
-          ) : null}
-        </div>
-      );
-    }
-    return <Badge tone="warning">Сбор документов</Badge>;
+    if (!isFullClient(client)) return <Badge>Сбор документов</Badge>;
+    return (
+      <div className="space-y-1">
+        <FolderSummary client={client} compact
+          edit={isCollectionStaff || user?.role === "owner" ? () => setFolder(client) : undefined} />
+        <p className="text-xs text-muted">
+          {client.engagement_stage === "bankruptcy" ? procedureStageLabel(client.procedure_stage)
+            : client.document_collection_status === "paid" ? "Сбор оплачен" : "Ожидает оплату"}
+          {client.document_collection_paid_date && ` · сбор от ${formatDate(client.document_collection_paid_date)}`}
+        </p>
+      </div>
+    );
   }
 
   function handleSort(field: SortField) {
@@ -538,6 +537,7 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
     try {
       await exportsApi.clients({
         status: isCollectionView ? filters.status || undefined : undefined,
+        procedure_stage: isCollectionView ? undefined : filters.procedure_stage || undefined,
         overdue: filters.overdue || undefined,
         engagement_stage: isCollectionView ? undefined : workspaceConfig.engagementStage,
         collection_view: isCollectionView ? filters.collection_view : undefined,
@@ -560,12 +560,16 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
 
   const listSubtitle = isCollectionStaff
     ? isCollectionView
-      ? "Клиенты всех менеджеров на этапе сбора документов"
+      ? "Подготовка папок для суда и контроль недостающих документов"
       : "Договоры банкротства всех менеджеров"
     : workspaceConfig.subtitle;
 
   return (
     <div className="page-stack">
+      {folder && <FolderEditor client={folder} close={() => setFolder(null)} saved={() => {
+        reloadClients();
+        setToast({ message: "Статус папки сохранён", tone: "success" });
+      }} />}
       {toast && (
         <Toast message={toast.message} tone={toast.tone} onClose={() => setToast(null)} />
       )}
@@ -592,10 +596,10 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
             <button
               key={option.value}
               type="button"
-              onClick={() => updateFilters({ collection_view: option.value })}
+              onClick={() => updateFilters({ collection_view: option.value, collection_paid_month: "", name: "", phone: "" })}
               className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 ${
                 filters.collection_view === option.value
-                  ? "bg-status-warning-solid text-white shadow-soft"
+                  ? option.value === "problem" ? "bg-status-danger-solid text-white shadow-soft" : "bg-brand-600 text-white shadow-soft"
                   : "bg-surface text-muted ring-1 ring-border hover:bg-surface-muted"
               }`}
             >
@@ -605,6 +609,9 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
         </div>
       )}
 
+      {isCollectionView && filters.collection_view === "review" && (
+        <p className="text-sm text-muted">По этим договорам есть сбор документов, но передача папки ещё не отмечена. Уточните её статус у сотрудника сбора.</p>
+      )}
       {filters.collection_paid_month && (
         <p className="alert-warning">
           Показаны клиенты, чей сбор поступил в кассу в{" "}
@@ -1000,7 +1007,10 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                         ) : null}
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1">
-                        {isCollectionView ? collectionStageBadge(client) : renderClientNote(client, false)}
+                        {isCollectionView ? collectionStageBadge(client) : <>
+                          <Badge>{procedureStageLabel(client.procedure_stage)}</Badge>
+                          {renderClientNote(client, false)}
+                        </>}
                         {isManager && isCollectionView && isFullClient(client) && client.assigned_manager_id === user?.id ? (
                           <Badge tone="success">За вами</Badge>
                         ) : null}
@@ -1056,7 +1066,7 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                   )}
                   {canAssignManager && <th>Менеджер</th>}
                   {isManager && isCollectionView && <th>Закрепление</th>}
-                  <th>{isCollectionView ? "Этап" : "Примечание"}</th>
+                  <th>{isCollectionView ? "Папка для суда" : "Этап и примечание"}</th>
                   <SortableTh
                     label="Статус"
                     field="status"
@@ -1221,7 +1231,10 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                       </td>
                     )}
                     <td>
-                      {isCollectionView ? collectionStageBadge(client) : renderClientNote(client)}
+                      {isCollectionView ? collectionStageBadge(client) : <div className="space-y-1">
+                        <Badge>{procedureStageLabel(client.procedure_stage)}</Badge>
+                        {renderClientNote(client)}
+                      </div>}
                     </td>
                     <td>
                       {canEdit && editMode && isFullClient(client) ? (

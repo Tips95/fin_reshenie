@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.time import local_today
 from app.models.client import Client
+from app.services.procedure import procedure_stage
 from app.models.enums import (
     ClientStatus,
     EngagementStage,
@@ -40,8 +41,8 @@ _last_task_sync_at: dict[UUID, float] = {}
 PROCEDURE_STAGE_ORDER = [
     ProcedureStage.CONTRACT_SIGNED,
     ProcedureStage.DEPOSIT,
-    ProcedureStage.FINANCIAL_MANAGEMENT,
     ProcedureStage.COURT,
+    ProcedureStage.FINANCIAL_MANAGEMENT,
     ProcedureStage.COMPLETED,
 ]
 
@@ -50,12 +51,12 @@ OVERDUE_ESCALATION_THRESHOLDS = (1, 4, 8, 15)
 
 def get_funnel_overview(db: Session, user: User) -> FunnelOverview:
     stmt = (
-        select(Client.procedure_stage, func.count())
+        select(procedure_stage().label("effective_stage"), func.count())
         .where(
             Client.is_deleted.is_(False),
             Client.engagement_stage == EngagementStage.BANKRUPTCY,
         )
-        .group_by(Client.procedure_stage)
+        .group_by("effective_stage")
     )
     stmt = apply_client_visibility_filter(stmt, user)
     counts = {stage: count for stage, count in db.execute(stmt)}

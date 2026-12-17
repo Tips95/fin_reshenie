@@ -51,11 +51,13 @@ def find_inactive_user(db: Session, login: str, password: str) -> User | None:
 def issue_tokens(user: User) -> TokenResponse:
     role = user.role.value
     access_token = create_access_token(
+        session_nonce=user.session_nonce,
         subject=user.id,
         organization_id=user.organization_id,
         role=role,
     )
     refresh_token = create_refresh_token(
+        session_nonce=user.session_nonce,
         subject=user.id,
         organization_id=user.organization_id,
         role=role,
@@ -75,7 +77,7 @@ def refresh_access_token(db: Session, refresh_token: str) -> TokenResponse:
         ) from exc
 
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or user.session_nonce != payload.get("sid"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Пользователь не найден или деактивирован",

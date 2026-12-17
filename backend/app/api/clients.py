@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_active_user, require_owner, require_owner_or_manager
+from app.api.deps import get_current_active_user, require_owner, require_owner_or_manager, require_roles
 from app.core.database import get_db
 from app.models.client import MANAGER_FIRST_COMMISSION_SINCE, Client
 from app.models.client_mandatory_payment import ClientMandatoryPayment
@@ -20,6 +20,7 @@ from app.models.user import User
 from app.schemas.client import (
     ClientCreate,
     ClientDetailResponse,
+    FolderUpdate,
     ClientListResponse,
     ClientResponse,
     ClientUpdate,
@@ -59,6 +60,7 @@ from app.services.client_duplicates import (
 )
 from app.services.funnel import try_ensure_first_payment_task_for_manager_client
 from app.services.mandatory_payments import build_mandatory_payment_response, create_default_mandatory_payments
+from app.services.procedure import stages_by_client
 from app.services.document_collection import (
     create_document_collection,
     document_collections_by_client,
@@ -172,8 +174,12 @@ def _to_client_response(
     contract_total_loaded: bool = False,
     commission_collector_name: str | None = None,
     commission_collector_loaded: bool = False,
+    effective_stage: ProcedureStage | None = None,
 ) -> ClientResponse:
     data = ClientResponse.model_validate(client)
+    data.manual_procedure_stage = client.procedure_stage
+    if client.engagement_stage == EngagementStage.BANKRUPTCY:
+        data.procedure_stage = effective_stage or stages_by_client(db, [client.id]).get(client.id, client.procedure_stage)
     data.has_overdue = (
         has_overdue
         if has_overdue is not None
@@ -317,6 +323,7 @@ def list_clients(
     overdue_summaries = clients_overdue_summaries(db, page_ids)
     totals_map = contract_totals_by_client(db, page_ids)
     collections_map = document_collections_by_client(db, page_ids)
+    stages = stages_by_client(db, page_ids)
     collector_ids = [
         client.manager_first_commission_collected_by
         for client in page_clients
@@ -334,6 +341,7 @@ def list_clients(
                 db,
                 document_collection=collections_map.get(client.id),
                 document_collection_loaded=True,
+                effective_stage=stages.get(client.id),
                 has_overdue=overdue_map.get(client.id, False),
                 contract_total=totals_map.get(client.id),
                 contract_total_loaded=True,
@@ -489,6 +497,32 @@ def restore_client(
     db: Session = Depends(get_db),
 ) -> None:
     set_client_archived(db, current_user, client_id, archived=False)
+
+
+@router.patch("/{client_id}/folder", response_model=ClientResponse)
+def update_folder(
+    client_id: UUID,
+    payload: FolderUpdate,
+    current_user: User = Depends(require_roles(UserRole.CALL_CENTER, UserRole.OWNER)),
+    db: Session = Depends(get_db),
+) -> ClientResponse:
+    client = ensure_client_read_access(db, current_user, client_id)
+    if payload.status == "problem" and not payload.note:
+        raise HTTPException(422, "Укажите, чего не хватает или что мешает подаче")
+    fields = ("folder_status", "folder_note", "folder_check_on")
+    old = {field: getattr(client, field) for field in fields}
+    client.folder_status = payload.status
+    client.folder_note = payload.note or None
+    client.folder_check_on = None if payload.status == "handed" else payload.check_on
+    client.folder_updated_at = datetime.now(timezone.utc)
+    client.folder_author = current_user.full_name
+    log_audit(
+        db, user=current_user, entity_type="client", entity_id=client.id,
+        action=AuditAction.UPDATE, field_name="document_folder",
+        old_value=old, new_value={field: getattr(client, field) for field in fields},
+    )
+    db.commit()
+    return _to_client_response(client, db)
 
 
 @router.get("/{client_id}/detail", response_model=ClientDetailResponse)
