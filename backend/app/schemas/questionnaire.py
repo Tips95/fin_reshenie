@@ -454,6 +454,13 @@ class VisitRebookRequest(BaseModel):
         return text or None
 
 
+class DeskMove(BaseModel):
+    stage: Literal["working", "visit"]
+    day: date
+    time: CallbackTime | None = None
+    manager_id: UUID | None = None
+
+
 class QuestionnaireStageMove(BaseModel):
     """Мгновенный перенос карточки по колонкам канбана колл-центра."""
 

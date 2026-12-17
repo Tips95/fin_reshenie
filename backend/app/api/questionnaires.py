@@ -16,6 +16,7 @@ from app.schemas.questionnaire import (
     CallCenterPayouts,
     PoolManagerStat,
     DeskLeadCreate,
+    DeskMove,
     DeskLeadUpdate,
     PoolLeadAccept,
     PoolLeadCreate,
@@ -62,6 +63,8 @@ from app.services.questionnaires import (
     mark_questionnaire_unqualified,
     mark_showed,
     move_questionnaire_stage,
+    desk_visit_counts,
+    move_desk_lead,
     pdf_content_disposition,
     rebook_visit,
     reopen_questionnaire,
@@ -166,6 +169,14 @@ def get_lead_managers(
     db: Session = Depends(get_db),
 ) -> list[QuestionnaireManagerOption]:
     return list_lead_managers(db, current_user)
+
+
+@router.get("/visit-counts")
+def get_visit_counts(
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    return desk_visit_counts(db, current_user)
 
 
 @router.get("/payouts", response_model=CallCenterPayouts)
@@ -300,6 +311,16 @@ def delete_followup(
 ) -> QuestionnaireResponse:
     item = cancel_call_center_followup(db, current_user, questionnaire_id)
     return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/desk-move", response_model=QuestionnaireResponse)
+def post_desk_move(
+    questionnaire_id: UUID,
+    payload: DeskMove,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    return to_questionnaire_response(move_desk_lead(db, current_user, questionnaire_id, payload))
 
 
 @router.post("/{questionnaire_id}/stage", response_model=QuestionnaireResponse)

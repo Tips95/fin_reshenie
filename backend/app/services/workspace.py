@@ -140,6 +140,9 @@ def work_today(db: Session, user: User) -> list[dict]:
         )
         if user.role in CLIENT_OWNER_ROLES:
             leads = leads.where(Lead.assigned_manager_id == user.id)
+        elif user.role == UserRole.OPERATOR:
+            leads = leads.where(or_(Lead.created_by_id == user.id, Lead.followup_by_id == user.id,
+                                    Lead.followup_requested_at.is_not(None)))
         else:
             leads = leads.where(or_(Lead.created_by_id == user.id, Lead.followup_by_id == user.id))
         waiting = and_(Lead.pool_intake.is_(True), Lead.pool_assigned_at.is_not(None), Lead.pool_accepted_at.is_(None))
@@ -152,7 +155,8 @@ def work_today(db: Session, user: User) -> list[dict]:
         if user.role in CLIENT_OWNER_ROLES:
             filters.append(waiting)
         if user.role == UserRole.OPERATOR:
-            filters.append(Lead.followup_requested_at.is_not(None))
+            filters.append(and_(Lead.followup_requested_at.is_not(None),
+                                Lead.next_call_at.is_(None), Lead.appointment_at.is_(None)))
         for row in db.execute(leads.where(or_(*filters)).order_by(
             waiting.desc(), due.asc().nulls_last(), Lead.id
         ).limit(24)):
@@ -167,7 +171,7 @@ def work_today(db: Session, user: User) -> list[dict]:
                 if user.role == UserRole.OPERATOR and not row.appointment_confirmed_at:
                     label = "Подтвердить визит"
                 add(row, label, row.appointment_at, "questionnaires")
-            elif row.followup_requested_at and user.role == UserRole.OPERATOR:
+            elif not row.next_call_at and not row.appointment_at and row.followup_requested_at and user.role == UserRole.OPERATOR:
                 add(row, "Связаться по запросу", to_local_date(row.followup_requested_at), "questionnaires")
 
     if user.role == UserRole.COLLECTOR:

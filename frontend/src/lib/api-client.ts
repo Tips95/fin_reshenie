@@ -780,6 +780,9 @@ export const questionnairesApi = {
       body: JSON.stringify(data),
     }),
   payouts: () => apiFetch<CallCenterPayouts>("/questionnaires/payouts"),
+  visitCounts: () => apiFetch<{ today: number; month: number; own_today: number; own_month: number }>("/questionnaires/visit-counts"),
+  moveDesk: (id: string, data: { stage: "working" | "visit"; day: string; time?: string; manager_id?: string }) =>
+    apiFetch<Questionnaire>(`/questionnaires/${id}/desk-move`, { method: "POST", body: JSON.stringify(data) }),
   createDesk: (data: {
     phone: string;
     full_name?: string;

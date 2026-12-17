@@ -13,15 +13,44 @@ import { canAssignLeads } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
 import { LeadPoolQueue } from "./LeadPoolQueue";
-import { LeadRefreshError, notifyLeadChange } from "./useLeadPool";
+import { LeadRefreshError, notifyLeadChange, useLeadQuery } from "./useLeadPool";
+import { DeskMoveDialog, type DeskStage } from "./DeskMoveDialog";
 import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
 import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/LeadActionModal";
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
 import type { CallCenterPayouts, LeadManagerOption, Questionnaire, QuestionnaireBrief } from "@/lib/types";
 
-type TabId = "dozhim" | "mine" | "missed" | "visit" | "pay";
+type TabId = "board" | "dozhim" | "mine" | "missed" | "visit" | "pay";
+
+const lanes = [
+  ["late", "Просрочено", "border-rose-500"],
+  ["new", "К звонку", "border-amber-400"],
+  ["working", "В работе", "border-sky-500"],
+  ["visit", "Записаны", "border-emerald-500"],
+] as const;
+
+const moscowDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" });
+const moscowTime = new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
+
+function waitingForManager(item: QuestionnaireBrief) {
+  return item.pool_intake && !item.pool_accepted_at && isOpenLead(item);
+}
+
+function laneOf(item: QuestionnaireBrief, today: string, time: string) {
+  if (item.appointment_at) return item.appointment_at < today ? "late" : "visit";
+  if (item.next_call_at) {
+    return item.next_call_at < today || (item.next_call_at === today && item.next_call_time && item.next_call_time < time)
+      ? "late" : "working";
+  }
+  return item.followup_requested_at && moscowDay.format(new Date(item.followup_requested_at)) < today ? "late" : "new";
+}
 
 const TABS: Array<{ id: TabId; label: string; hint: string }> = [
+  {
+    id: "board",
+    label: "Воронка",
+    hint: "Перетащите карточку в «В работе» для звонка или в «Записаны» для визита. Просрочка определяется автоматически.",
+  },
   {
     id: "dozhim",
     label: "Дожим",
@@ -35,7 +64,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   {
     id: "missed",
     label: "Не пришли",
-    hint: "Запись была, человека нет. Можно дать одну новую дату",
+    hint: "Верните клиента в работу или договоритесь о новой дате визита",
   },
   {
     id: "visit",
@@ -70,7 +99,8 @@ function isDozhim(item: QuestionnaireBrief): boolean {
 
 function isMissed(item: QuestionnaireBrief, today: string): boolean {
   const day = dayOf(item.appointment_at);
-  return Boolean(day) && day < today && !item.showed_at && !(item.no_show_count ?? 0) && isOpenLead(item);
+  return Boolean(day) && day < today && !item.showed_at && !item.client_id &&
+    (isOpenLead(item) || (item.lead_status === "unqualified" && item.unqualified_reason === "Вторая неявка"));
 }
 
 function needsConfirm(item: QuestionnaireBrief, today: string, tomorrow: string): boolean {
@@ -125,8 +155,21 @@ export function CallDeskBoard({
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<TabId>("dozhim");
-  const [tabReady, setTabReady] = useState(false);
+  const [tab, setTab] = useState<TabId>("board");
+  const visits = useLeadQuery(questionnairesApi.visitCounts, 30000);
+  const [move, setMove] = useState<{ item: QuestionnaireBrief; stage: DeskStage } | null>(null);
+  const [drag, setDrag] = useState<QuestionnaireBrief | null>(null);
+  const [hover, setHover] = useState<DeskStage | null>(null);
+  const [clock, setClock] = useState(() => new Date());
+  useEffect(() => {
+    const refresh = () => setRetry(n => n + 1);
+    const timer = window.setInterval(() => setClock(new Date()), 30000);
+    window.addEventListener("pool-leads-changed", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pool-leads-changed", refresh);
+    };
+  }, []);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const showPayouts = tab === "pay" && !intakeOpen;
   const [payouts, setPayouts] = useState<CallCenterPayouts | null>(null);
@@ -177,8 +220,9 @@ export function CallDeskBoard({
     };
   }, [search, reloadToken, retry, showPayouts, intakeOpen]);
 
-  const today = todayIsoDate();
-  const tomorrow = addDaysIsoDate(1);
+  const today = moscowDay.format(clock);
+  const time = moscowTime.format(clock);
+  const tomorrow = addDaysIsoDate(1, today);
 
   const queues = useMemo(() => {
     const dozhim = sortByCreated(items.filter(isDozhim));
@@ -193,20 +237,20 @@ export function CallDeskBoard({
     return { dozhim, mine, missed, visit, confirm, officeToday };
   }, [items, today, tomorrow, user?.id, mode]);
 
-  useEffect(() => {
-    if (loading || tabReady) return;
-    const preferred: TabId[] = ["missed", "visit", "dozhim", "mine"];
-    const next = preferred.find((id) => {
-      if (id === "dozhim") return queues.dozhim.length > 0;
-      if (id === "mine") return queues.mine.length > 0;
-      if (id === "visit") return queues.visit.length > 0;
-      return queues.missed.length > 0;
-    });
-    if (next) setTab(next);
-    setTabReady(true);
-  }, [loading, tabReady, queues.dozhim.length, queues.mine.length, queues.visit.length, queues.missed.length]);
+  const board = useMemo(() => {
+    const rows = new Map([...queues.mine, ...queues.dozhim, ...queues.missed, ...queues.visit].map(item => [item.id, item]));
+    for (const item of items) {
+      if (item.appointment_at && !item.showed_at && isOpenLead(item)) rows.set(item.id, item);
+    }
+    const result: Record<typeof lanes[number][0], QuestionnaireBrief[]> = { late: [], new: [], working: [], visit: [] };
+    for (const item of sortByCreated(Array.from(rows.values()))) {
+      if (!item.client_id) result[laneOf(item, today, time)].push(item);
+    }
+    return result;
+  }, [queues, items, today, time]);
 
   const counts: Record<TabId, number> = {
+    board: Object.values(board).reduce((total, rows) => total + rows.length, 0),
     dozhim: queues.dozhim.length,
     mine: queues.mine.length,
     missed: queues.missed.length,
@@ -244,6 +288,14 @@ export function CallDeskBoard({
 
   const activeTab = TABS.find((row) => row.id === tab) ?? TABS[0];
 
+  function card(item: QuestionnaireBrief) {
+    return <WorkCard key={item.id} item={item} today={today} tomorrow={tomorrow}
+      busy={busyId === item.id} onOpen={() => setOpenId(item.id)}
+      onConfirm={() => void confirmComing(item)}
+      onMove={(stage) => setMove({ item, stage })}
+      onDrag={tab === "board" ? (value) => { setDrag(value); setHover(null); } : undefined} />;
+  }
+
   return (
     <div className="page-stack">
       {toast ? (
@@ -267,6 +319,21 @@ export function CallDeskBoard({
           )
         }
       />
+
+      <div className="grid grid-cols-2 gap-3">
+        {(["today", "month"] as const).map(period => (
+          <section key={period} className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:px-5">
+            <h2 className="text-sm font-medium">{period === "today" ? "Пришли сегодня" : "Пришли за месяц"}</h2>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-3">
+              <strong className="text-3xl tabular-nums text-brand-700">{visits.data?.[period] ?? "—"}</strong>
+              <span className="text-xs text-muted">{mode === "owner" ? "Из них от колл-центра" : "Из них ваши"} · {visits.data?.[period === "today" ? "own_today" : "own_month"] ?? "—"}</span>
+            </div>
+            <p className="mt-1 text-xs text-muted">{period === "today" ? formatDate(today) : `С ${formatDate(today.slice(0, 8) + "01")}`} · МСК</p>
+          </section>
+        ))}
+      </div>
+      <LeadRefreshError query={visits} />
+      {move && <DeskMoveDialog item={move.item} initial={move.stage} onClose={() => setMove(null)} />}
 
       {mode === "operator" ? (
         <div hidden={!intakeOpen}>
@@ -372,7 +439,7 @@ export function CallDeskBoard({
                   key={row.id}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => { setTabReady(true); setTab(row.id); }}
+                  onClick={() => setTab(row.id)}
                   className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
                     active
                       ? "bg-brand-600 text-white shadow-soft"
@@ -418,8 +485,38 @@ export function CallDeskBoard({
 
         {loading ? (
           <LoadingState text="Загрузка очереди..." />
-        ) : error && (tab === "pay" ? !payouts : !activeRows.length) ? null : tab === "pay" ? (
+        ) : error && (tab === "pay" ? !payouts : !counts[tab]) ? null : tab === "pay" ? (
           <PayoutPanel payouts={payouts} mode={mode} />
+        ) : tab === "board" ? (
+          <div className="grid min-w-0 grid-cols-[repeat(4,minmax(245px,1fr))] gap-3 overflow-x-auto pb-3">
+            {lanes.map(([key, label, border]) => {
+              const target = key === "visit" || key === "working" ? key : null;
+              return (
+                <section key={key} className={`min-h-48 rounded-xl border-t-4 p-2 ${border} ${hover === key ? "bg-brand-100" : "bg-surface-muted"}`}
+                  onDragOver={event => {
+                    if (!drag || !target) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    setHover(target);
+                  }}
+                  onDragLeave={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHover(null);
+                  }}
+                  onDrop={event => {
+                    event.preventDefault();
+                    if (drag && target) setMove({ item: drag, stage: target });
+                    setDrag(null);
+                    setHover(null);
+                  }}>
+                  <h3 className="flex justify-between px-1 pb-3 pt-1 text-sm font-semibold">{label}<span>{board[key].length}</span></h3>
+                  <ul className="space-y-2">{board[key].map(card)}</ul>
+                  {!board[key].length && <p className="rounded-lg border border-dashed border-border p-3 text-center text-xs text-muted">
+                    {target ? "Перетащите карточку сюда" : "Нет заявок"}
+                  </p>}
+                </section>
+              );
+            })}
+          </div>
         ) : activeRows.length === 0 ? (
           <EmptyState>
             {search.trim().length >= 2
@@ -434,17 +531,7 @@ export function CallDeskBoard({
           </EmptyState>
         ) : (
           <ul className="grid gap-3 lg:grid-cols-2">
-            {activeRows.map((item) => (
-              <WorkCard
-                key={item.id}
-                item={item}
-                today={today}
-                tomorrow={tomorrow}
-                busy={busyId === item.id}
-                onOpen={() => setOpenId(item.id)}
-                onConfirm={() => void confirmComing(item)}
-              />
-            ))}
+            {activeRows.map(card)}
           </ul>
         )}
       </div>
@@ -459,6 +546,8 @@ function WorkCard({
   busy,
   onOpen,
   onConfirm,
+  onMove,
+  onDrag,
 }: {
   item: QuestionnaireBrief;
   today: string;
@@ -466,6 +555,8 @@ function WorkCard({
   busy: boolean;
   onOpen: () => void;
   onConfirm: () => void;
+  onMove: (stage: DeskStage) => void;
+  onDrag?: (item: QuestionnaireBrief | null) => void;
 }) {
   const tel = phoneToTelHref(item.phone);
   const appointmentDay = dayOf(item.appointment_at);
@@ -477,10 +568,10 @@ function WorkCard({
     : item.assigned_manager_name ? "У менеджера" : "В работе";
   let statusClass = "bg-brand-100 text-brand-800";
   if (missed) {
-    statusLabel = "Не пришёл";
+    statusLabel = item.lead_status === "unqualified" ? "Вторая неявка" : "Не пришёл";
     statusClass = "bg-status-danger-bg text-status-danger-text";
   } else if (officeToday) {
-    statusLabel = "Сегодня в офисе";
+    statusLabel = "Подтвердил визит";
     statusClass = "bg-[#f1fbe5] text-[#4d8a00]";
   } else if (showConfirm) {
     statusLabel = appointmentDay === today ? "Приём сегодня — подтвердить" : "Приём завтра — подтвердить";
@@ -491,10 +582,23 @@ function WorkCard({
   } else if (appointmentDay) {
     statusLabel = `Приём ${formatDate(appointmentDay)}`;
     statusClass = "bg-surface-muted text-foreground";
+  } else if (item.next_call_at) {
+    statusLabel = `Звонок ${formatDate(item.next_call_at)} ${item.next_call_time ?? ""}`;
+  } else if (waitingForManager(item)) {
+    statusLabel = "Ждём принятия менеджером";
   }
 
   return (
-    <li className="rounded-xl border border-border bg-surface p-4 shadow-soft">
+    <li draggable={Boolean(onDrag && !waitingForManager(item))}
+      onDragStart={event => {
+        if (!onDrag || waitingForManager(item)) return event.preventDefault();
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", item.id);
+        onDrag(item);
+      }}
+      onDragEnd={() => onDrag?.(null)}
+      onDoubleClick={event => { if (!(event.target as Element).closest("a,button")) onOpen(); }}
+      className={`min-w-0 break-words rounded-xl border border-border bg-surface p-3 shadow-soft ${onDrag && !waitingForManager(item) ? "cursor-grab active:cursor-grabbing" : ""}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <button
@@ -547,8 +651,16 @@ function WorkCard({
             {busy ? "…" : "Подтвердил «иду»"}
           </Button>
         ) : null}
+        {!waitingForManager(item) && !item.client_id && <>
+          <Button type="button" size="sm" disabled={busy} onClick={() => onMove("working")}>
+            {laneOf(item, today, moscowTime.format(new Date())) === "working" ? "Перенести звонок" : "В работу"}
+          </Button>
+          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => onMove("visit")}>
+            {appointmentDay ? "Новая дата" : "Записать"}
+          </Button>
+        </>}
         <Button type="button" size="sm" variant="secondary" onClick={onOpen}>
-          {missed ? "Дать новую дату" : "Открыть карточку"}
+          Открыть карточку
         </Button>
       </div>
     </li>

@@ -17,6 +17,7 @@ from app.models import (
 from app.models.enums import EngagementStage, LeadStatus, UserRole
 from app.schemas.civil_case import CivilCaseCreate
 from app.schemas.questionnaire import (
+    DeskMove,
     PoolLeadAccept, PoolLeadCreate, PoolLeadPin, PoolLeadReassign, PoolLeadTransfer,
     QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
 )
@@ -74,6 +75,60 @@ def new_lead(db, operator, phone="+79280001133"):
     return leads.create_pool_lead(db, operator, PoolLeadCreate(
         phone=phone, full_name="Иванов Иван", note="Позвонить", lead_source="  Сайт · форма  ",
     ))
+
+
+def test_visit_counts_moscow_rollover_and_duplicates(db, team, monkeypatch):
+    operator, manager, owner = team
+    day = date(2027, 1, 1)
+    monkeypatch.setattr(leads, "local_today", lambda: day)
+    base = datetime(2026, 12, 31, 21, tzinfo=timezone.utc)
+    for phone, minute, source in [("+79280001133", -1, operator), ("+79280001133", 0, operator),
+                                  ("89280001133", 1, None), ("+79280001134", 2, None)]:
+        db.add(ClientQuestionnaire(
+            organization_id=operator.organization_id, created_by_id=manager.id,
+            created_at=base - timedelta(days=1), phone=phone, showed_at=base + timedelta(minutes=minute),
+            brought_by_id=source.id if source else None,
+        ))
+    db.commit()
+    assert leads.desk_visit_counts(db, operator) == dict(today=2, month=2, own_today=1, own_month=1)
+    day = date(2027, 1, 2)
+    assert leads.desk_visit_counts(db, owner) == dict(today=0, month=2, own_today=0, own_month=1)
+    day = date(2027, 2, 1)
+    assert leads.desk_visit_counts(db, operator)["month"] == 0
+
+
+def test_move_overdue_to_work_and_visit(db, team):
+    from app.services.workspace import work_today
+
+    operator, manager, owner = team
+    item = new_lead(db, operator)
+    tomorrow = local_today() + timedelta(days=1)
+    move = DeskMove(stage="working", day=tomorrow, time="14:15")
+    with pytest.raises(HTTPException) as exc:
+        leads.move_desk_lead(db, manager, item.id, move)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException):
+        leads.move_desk_lead(db, operator, item.id, move)
+    item = leads.accept_pool_lead(db, manager, item.id, PoolLeadAccept(outcome="answered", comment="Готов прийти"))
+    item.followup_requested_at = datetime.now(timezone.utc) - timedelta(days=3)
+    item.appointment_at = local_today() - timedelta(days=1)
+    item.appointment_note = "Взять документы"
+    item.no_show_count = 1
+    db.commit()
+    leads.close_second_no_shows(db, operator.organization_id)
+    assert item.lead_status == LeadStatus.UNQUALIFIED
+    item = leads.move_desk_lead(db, operator, item.id, move)
+    assert item.next_call_time == "14:15" and not item.appointment_at
+    assert item.appointment_note == "Взять документы" and item.lead_status == LeadStatus.IN_PROGRESS
+    assert [row["due"] for row in work_today(db, operator)] == [tomorrow]
+    assert item.pool_accepted_at and item.assigned_manager_id == manager.id
+    assert leads._open_pool_assignment(db, item.id, manager.id) is not None
+    item = leads.move_desk_lead(db, owner, item.id, DeskMove(stage="visit", day=tomorrow))
+    assert item.appointment_at == tomorrow and item.followup_by_id == operator.id
+    assert not item.next_call_at and not item.next_call_time
+    leads.mark_showed(db, manager, item.id)
+    with pytest.raises(HTTPException):
+        leads.move_desk_lead(db, operator, item.id, move)
 
 
 def test_office_visit_paid_once_before_conversion(db, team):

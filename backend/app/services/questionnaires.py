@@ -36,7 +36,9 @@ from app.models.enums import (
     UserRole,
 )
 from app.models.user import User
+from app.services.phone import normalize_phone
 from app.schemas.questionnaire import (
+    DeskMove,
     DeskLeadCreate,
     DeskLeadUpdate,
     PoolLeadAccept,
@@ -1805,6 +1807,30 @@ def rebook_visit(
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
+def desk_visit_counts(db: Session, user: User) -> dict[str, int]:
+    _ensure_operator(user)
+    today = local_today()
+    start, _ = local_day_bounds(today.replace(day=1))
+    _, end = local_day_bounds(today)
+    q = ClientQuestionnaire
+    stmt = select(q.id, q.phone, q.showed_at, q.brought_by_id).where(
+        q.organization_id == user.organization_id, q.archived_at.is_(None),
+        q.showed_at >= start, q.showed_at < end,
+    )
+    buckets = {key: set() for key in ("today", "month", "own_today", "own_month")}
+    for row in db.execute(_apply_questionnaire_visibility_filter(stmt, user)):
+        key = normalize_phone(row.phone) or row.id
+        own = row.brought_by_id and (user.role == UserRole.OWNER or row.brought_by_id == user.id)
+        buckets["month"].add(key)
+        if own:
+            buckets["own_month"].add(key)
+        if to_local_date(row.showed_at) == today:
+            buckets["today"].add(key)
+            if own:
+                buckets["own_today"].add(key)
+    return {key: len(values) for key, values in buckets.items()}
+
+
 def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
     """Визит начисляется отдельно, даже если договор пока не оформлен."""
     _ensure_operator(user)
@@ -2427,6 +2453,70 @@ def _stage_manager_id(db: Session, user: User, item: ClientQuestionnaire) -> UUI
             detail="Нет менеджера для записи на приём",
         )
     return manager.id
+
+
+def move_desk_lead(db: Session, user: User, questionnaire_id: UUID, payload: DeskMove) -> ClientQuestionnaire:
+    _ensure_operator(user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user, for_update=True)
+    lost = item.lead_status == LeadStatus.UNQUALIFIED
+    if (item.client_id or item.civil_case_id or item.showed_at or item.lead_status == LeadStatus.CONVERTED
+            or (lost and item.unqualified_reason != SECOND_NO_SHOW_REASON)):
+        raise HTTPException(409, "Лид закрыт или визит уже отмечен")
+    if item.pool_intake and not item.pool_accepted_at and not lost:
+        raise HTTPException(409, "Сначала менеджер должен принять заявку")
+    now = local_now()
+    visit = payload.stage == "visit"
+    if payload.day < now.date() or (not visit and (
+        not payload.time or (payload.day == now.date() and payload.time <= now.strftime("%H:%M"))
+    )):
+        raise HTTPException(422, "Выберите актуальную дату и будущее время звонка")
+    old_visit = item.appointment_at
+    old = f"visit={old_visit}, call={item.next_call_at} {item.next_call_time}, status={item.lead_status.value}"
+    if visit:
+        manager = _desk_manager(db, user, item.assigned_manager_id or payload.manager_id)
+        if not manager:
+            raise HTTPException(422, "Выберите менеджера")
+        item.assigned_manager_id = manager.id
+    if lost:
+        # Автозакрытие не отменяет состоявшийся контакт с менеджером.
+        # Повторная раздача запустила бы таймер и затёрла новый звонок.
+        if item.pool_intake and item.pool_accepted_at and item.assigned_manager_id:
+            assignment = db.scalar(
+                select(PoolLeadAssignment).where(
+                    PoolLeadAssignment.questionnaire_id == item.id,
+                    PoolLeadAssignment.manager_id == item.assigned_manager_id,
+                    PoolLeadAssignment.pool_round == item.pool_round,
+                    PoolLeadAssignment.release_reason == "unqualified",
+                ).order_by(PoolLeadAssignment.released_at.desc())
+            )
+            if assignment:
+                assignment.released_at = None
+                assignment.release_reason = None
+            else:
+                _mark_pool_assignment_accepted(db, item, item.pool_accepted_at)
+        else:
+            _restart_lost_pool_lead(db, item)
+        item.unqualified_reason = item.unqualified_at = item.unqualified_by_id = None
+    if visit and old_visit and old_visit < now.date() and not lost:
+        item.no_show_count = (item.no_show_count or 0) + 1
+    item.lead_status = LeadStatus.IN_PROGRESS
+    item.appointment_at = payload.day if visit else None
+    if not visit or old_visit != payload.day:
+        item.appointment_confirmed_at = None
+    item.next_call_at = None if visit else payload.day
+    item.next_call_time = None if visit else payload.time
+    _remember_operator(item, user)
+    if not visit and not item.followup_by_id and not item.followup_requested_at:
+        item.followup_requested_at = datetime.now(timezone.utc)
+    if visit and old_visit != payload.day:
+        _notify_assigned_manager_about_appointment(db, item, user)
+    log_audit(
+        db, user=user, entity_type="client_questionnaire", entity_id=item.id,
+        action=AuditAction.UPDATE, field_name="kanban_stage", old_value=old,
+        new_value=f"{payload.stage} {payload.day} {payload.time or ''}".strip(),
+    )
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
 def move_questionnaire_stage(
