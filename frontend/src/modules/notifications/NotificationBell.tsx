@@ -9,7 +9,7 @@ import { formatDateTime } from "@/lib/format";
 import { formatPhoneDisplay } from "@/lib/phone";
 import type { AppNotification, TodayAppointment } from "@/lib/types";
 
-const POLL_MS = 60_000;
+const POLL_MS = 20_000;
 
 export function NotificationBell() {
   const router = useRouter();
@@ -20,16 +20,45 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[] | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [alert, setAlert] = useState<AppNotification | null>(null);
+  const [failed, setFailed] = useState(false);
+  const lastSeen = useRef<string | null>(null);
+  const sequence = useRef(0);
 
   const refreshCount = useCallback(async () => {
+    const request = ++sequence.current;
     try {
+      if (open) {
+        const data = await notificationsApi.list();
+        if (sequence.current !== request) return;
+        setItems(data.items);
+        setToday(data.today_appointments ?? []);
+        setCount(data.unread_count);
+        setTodayCount(data.today_appointments?.length ?? 0);
+        setFailed(false);
+        lastSeen.current = null;
+        return;
+      }
       const data = await notificationsApi.unreadCount();
+      if (sequence.current !== request) return;
       setCount(data.count);
       setTodayCount(data.today_count ?? 0);
+      const latest = data.latest;
+      const key = latest ? `${latest.id}/${latest.created_at}` : "";
+      if (lastSeen.current !== null && key !== lastSeen.current && latest && !latest.read_at) {
+        setAlert(latest);
+      }
+      lastSeen.current = key;
     } catch {
-      /* колокольчик не должен ломать страницу */
+      if (open && sequence.current === request) setFailed(true);
     }
-  }, []);
+  }, [open]);
+
+  useEffect(() => {
+    if (!alert) return;
+    const timer = window.setTimeout(() => setAlert(null), 9000);
+    return () => window.clearTimeout(timer);
+  }, [alert]);
 
   useEffect(() => {
     void refreshCount();
@@ -65,42 +94,34 @@ export function NotificationBell() {
     };
   }, [open]);
 
-  async function toggle() {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setOpen(true);
-    try {
-      const data = await notificationsApi.list();
-      setItems(data.items);
-      setToday(data.today_appointments ?? []);
-      setCount(data.unread_count);
-      setTodayCount(data.today_appointments?.length ?? 0);
-    } catch {
-      setItems([]);
-    }
+  function toggle() {
+    setAlert(null);
+    setOpen(value => !value);
   }
 
   async function openItem(item: AppNotification) {
+    setAlert(null);
     setOpen(false);
+    if (item.link) router.push(item.link);
     if (!item.read_at) {
       setItems(
         (prev) =>
           prev?.map((row) => (row.id === item.id ? { ...row, read_at: new Date().toISOString() } : row)) ?? null,
       );
       try {
-        setCount((await notificationsApi.markRead([item.id])).count);
+        const result = await notificationsApi.markRead([item.id]);
+        sequence.current++;
+        setCount(result.count);
       } catch {
         /* отметка догонит при следующем открытии */
       }
     }
-    if (item.link) router.push(item.link);
   }
 
   async function readAll() {
     try {
       const data = await notificationsApi.markRead();
+      sequence.current++;
       setCount(data.count);
       setTodayCount(data.today_count ?? todayCount);
       const now = new Date().toISOString();
@@ -143,6 +164,16 @@ export function NotificationBell() {
         ) : null}
       </button>
 
+      {alert && !open && (
+        <div role="status" className="fixed right-3 top-16 z-50 flex w-[min(24rem,calc(100vw-1.5rem))] items-start gap-2 rounded-xl border border-border border-l-4 border-l-brand-600 bg-surface p-3 shadow-card">
+          <button type="button" className="min-w-0 flex-1 text-left" onClick={() => void openItem(alert)}>
+            <span className="block break-words text-sm font-semibold text-foreground">{alert.title}</span>
+            {alert.body && <span className="mt-1 line-clamp-2 break-words text-xs text-muted">{alert.body}</span>}
+            <span className="mt-1 block text-xs font-medium text-brand-700">Открыть</span>
+          </button>
+          <button type="button" aria-label="Скрыть уведомление" className="px-2 text-lg text-muted" onClick={() => setAlert(null)}>×</button>
+        </div>
+      )}
       {open ? (
         <>
           {/* На телефоне выпадашка не должна уезжать за край — фиксируем в пределах экрана. */}
@@ -181,15 +212,18 @@ export function NotificationBell() {
               </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              {items === null ? (
+              {failed && <button type="button" className="p-3 text-xs text-status-danger-text" onClick={() => void refreshCount()}>
+                Не удалось обновить уведомления. Повторить
+              </button>}
+              {failed && !items ? null : items === null ? (
                 <p className="px-3 py-6 text-center text-xs text-muted">Загрузка...</p>
               ) : (
                 <>
                   {today.length > 0 ? (
-                    <div className="border-b border-border bg-brand-50/70">
-                      <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-brand-700">
+                    <details className="border-b border-border bg-brand-50/70">
+                      <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-brand-700">
                         Сегодня на приём · {today.length}
-                      </p>
+                      </summary>
                       {today.map((item) => (
                         <button
                           key={item.questionnaire_id}
@@ -212,7 +246,7 @@ export function NotificationBell() {
                           ) : null}
                         </button>
                       ))}
-                    </div>
+                    </details>
                   ) : null}
                   {items.length === 0 && today.length === 0 ? (
                     <p className="px-3 py-6 text-center text-xs text-muted">Пока ничего нового</p>

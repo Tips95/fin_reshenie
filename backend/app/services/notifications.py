@@ -22,6 +22,10 @@ LIST_LIMIT = 30
 BODY_PREVIEW = 200
 
 
+def followup_link(questionnaire_id: UUID) -> str:
+    return f"/questionnaires?followup={questionnaire_id}"
+
+
 def notify(
     db: Session,
     *,
@@ -56,6 +60,8 @@ def notify(
             if existing is not None:
                 existing.title = title
                 existing.body = body
+                existing.link = link
+                existing.actor_id = actor.id if actor else None
                 existing.created_at = datetime.now(timezone.utc)
                 continue
         db.add(
@@ -186,10 +192,16 @@ _VISIT_STATUSES = (
 def _today_visit_filters(user: User):
     filters = [
         ClientQuestionnaire.organization_id == user.organization_id,
+        ClientQuestionnaire.archived_at.is_(None),
         ClientQuestionnaire.appointment_at == local_today(),
         ClientQuestionnaire.lead_status.in_(_VISIT_STATUSES),
         ClientQuestionnaire.showed_at.is_(None),
     ]
+    if user.role == UserRole.OPERATOR:
+        from app.services.questionnaires import OPERATOR_QUEUE_FROM
+        from app.core.time import local_day_bounds
+        start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
+        filters.append((ClientQuestionnaire.created_at >= start) | (ClientQuestionnaire.followup_requested_at >= start))
     if user.role in {UserRole.OPERATOR, UserRole.OWNER}:
         return tuple(filters)
     if user.role in {UserRole.MANAGER, UserRole.HEAD_MANAGER}:
@@ -236,36 +248,49 @@ def list_today_appointments(db: Session, user: User) -> list[TodayAppointment]:
                 full_name=name,
                 phone=item.phone,
                 appointment_note=item.appointment_note,
-            assigned_manager_name=manager,
-            link=f"/questionnaires/{item.id}",
-            needs_confirm=item.appointment_confirmed_at is None,
-        )
+                assigned_manager_name=manager,
+                link=(f"/questionnaires?lead={item.id}" if user.role == UserRole.OPERATOR else f"/questionnaires/{item.id}"),
+                needs_confirm=item.appointment_confirmed_at is None,
+            )
         )
     return items
+
+
+def notification_link(item: Notification, user: User) -> str | None:
+    if item.questionnaire_id:
+        if item.kind == "lead_followup":
+            return followup_link(item.questionnaire_id)
+        if item.kind in {"pool_attention", "pool_timeout"}:
+            if user.role == UserRole.OPERATOR:
+                return f"/questionnaires?pool={item.questionnaire_id}"
+            return f"/leads?lead_id={item.questionnaire_id}"
+    return item.link
+
+
+def _response(item: Notification, user: User) -> NotificationResponse:
+    return NotificationResponse(
+        id=item.id, kind=item.kind, title=item.title, body=item.body, link=notification_link(item, user),
+        actor_name=item.actor.full_name if item.actor else None, created_at=item.created_at, read_at=item.read_at,
+    )
+
+
+def latest_notification(db: Session, user: User) -> NotificationResponse | None:
+    row = db.scalar(select(Notification).options(joinedload(Notification.actor)).where(
+        Notification.recipient_id == user.id, Notification.organization_id == user.organization_id,
+    ).order_by(Notification.created_at.desc(), Notification.id.desc()).limit(1))
+    return _response(row, user) if row else None
 
 
 def list_notifications(db: Session, user: User, *, limit: int = LIST_LIMIT) -> NotificationList:
     items = db.scalars(
         select(Notification)
         .options(joinedload(Notification.actor))
-        .where(Notification.recipient_id == user.id)
-        .order_by(Notification.created_at.desc())
+        .where(Notification.recipient_id == user.id, Notification.organization_id == user.organization_id)
+        .order_by(Notification.read_at.is_(None).desc(), Notification.created_at.desc(), Notification.id.desc())
         .limit(limit)
     ).all()
     return NotificationList(
-        items=[
-            NotificationResponse(
-                id=item.id,
-                kind=item.kind,
-                title=item.title,
-                body=item.body,
-                link=item.link,
-                actor_name=item.actor.full_name if item.actor is not None else None,
-                created_at=item.created_at,
-                read_at=item.read_at,
-            )
-            for item in items
-        ],
+        items=[_response(item, user) for item in items],
         unread_count=unread_count(db, user),
         today_appointments=list_today_appointments(db, user),
     )

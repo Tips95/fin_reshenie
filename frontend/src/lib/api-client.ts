@@ -430,7 +430,8 @@ export const agentsApi = {
 export const notificationsApi = {
   list: () => apiFetch<AppNotificationList>(`/notifications?_=${Date.now()}`),
   unreadCount: () =>
-    apiFetch<{ count: number; today_count: number }>(`/notifications/unread-count?_=${Date.now()}`),
+    apiFetch<{ count: number; today_count: number; latest?: import("./types").AppNotification }>(
+      `/notifications/unread-count?preview=true&_=${Date.now()}`),
   markRead: (ids?: string[]) =>
     apiFetch<{ count: number; today_count: number }>("/notifications/read", {
       method: "POST",
@@ -691,6 +692,13 @@ export const documentCollectionApi = {
 };
 
 export const questionnairesApi = {
+  deskHistory: (month: string) =>
+    apiFetch<import("./types").DeskHistoryEntry[]>(`/questionnaires/desk-history?month=${encodeURIComponent(month)}`),
+  followupResult: (id: string, data: {
+    result: import("./types").FollowupOutcome; requested_at: string; comment: string;
+    day?: string; time?: string; manager_id?: string;
+  }) => apiFetch<void>(`/questionnaires/${id}/followup-result`, { method: "POST", body: JSON.stringify(data) }),
+  followups: () => apiFetch<QuestionnaireBrief[]>("/questionnaires/followups"),
   list: (params?: {
     client_id?: string;
     search?: string;

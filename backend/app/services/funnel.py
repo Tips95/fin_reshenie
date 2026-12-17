@@ -409,6 +409,12 @@ def _should_sync_tasks(organization_id: UUID) -> bool:
     return True
 
 
+def sync_manager_tasks_if_needed(db: Session, user: User) -> None:
+    if user.role != UserRole.CALL_CENTER and _should_sync_tasks(user.organization_id):
+        sync_overdue_tasks(db, user)
+        sync_first_payment_tasks(db, user)
+
+
 def _task_to_response(
     task: ManagerTask,
     *,
@@ -475,9 +481,7 @@ def list_manager_tasks(
     *,
     status: TaskStatus | None = TaskStatus.OPEN,
 ) -> list[ManagerTaskResponse]:
-    if user.role != UserRole.CALL_CENTER and _should_sync_tasks(user.organization_id):
-        sync_overdue_tasks(db, user)
-        sync_first_payment_tasks(db, user)
+    sync_manager_tasks_if_needed(db, user)
 
     stmt = select(ManagerTask).where(ManagerTask.organization_id == user.organization_id)
     if user.role == UserRole.MANAGER:

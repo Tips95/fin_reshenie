@@ -454,6 +454,15 @@ class VisitRebookRequest(BaseModel):
         return text or None
 
 
+class FollowupResult(BaseModel):
+    result: Literal["answered", "no_answer", "callback", "visit", "done"]
+    comment: str = Field(default="", max_length=1500)
+    day: date | None = None
+    time: CallbackTime | None = None
+    manager_id: UUID | None = None
+    requested_at: datetime
+
+
 class DeskMove(BaseModel):
     stage: Literal["working", "visit"]
     day: date
@@ -468,6 +477,7 @@ class QuestionnaireStageMove(BaseModel):
 
 
 class CallCenterPayoutItem(BaseModel):
+    operator_id: UUID | None = Field(default=None, exclude=True)
     kind: str
     title: str
     happened_on: date
@@ -478,6 +488,7 @@ class CallCenterPayoutItem(BaseModel):
 
 class CallCenterPayouts(BaseModel):
     total_amount: Decimal
+    paid_by_month: dict[str, Decimal] = Field(default_factory=dict)
     items: list[CallCenterPayoutItem] = Field(default_factory=list)
 
 

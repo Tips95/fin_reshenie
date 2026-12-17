@@ -116,7 +116,8 @@ export function LeadPoolQueue({ actions }: { actions?: (lead: Lead) => ReactNode
 }
 
 function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
-  const target = useSearchParams().get("lead_id");
+  const params = useSearchParams();
+  const target = params.get("lead_id") || params.get("pool");
   const [historyLead, setHistoryLead] = useState<Lead | null>(null);
   const { user } = useAuth();
   const [filter, setFilter] = useState<Filter>("active");

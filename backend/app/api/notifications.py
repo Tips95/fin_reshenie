@@ -11,19 +11,22 @@ from app.schemas.notification import (
 )
 from app.services.notifications import (
     LIST_LIMIT,
+    latest_notification,
     list_notifications,
     mark_read,
     today_appointment_count,
     unread_count,
 )
 from app.services.overdues import OVERDUE_STAFF_ROLES, sync_promised_pay_notifications
+from app.services.work_reminders import sync_work_reminders
 
 router = APIRouter()
 
 
-def _sync_promised_if_needed(db: Session, user: User) -> None:
+def _sync_reminders(db: Session, user: User) -> None:
     if user.role in OVERDUE_STAFF_ROLES:
         sync_promised_pay_notifications(db, organization_id=user.organization_id)
+    sync_work_reminders(db, user)
 
 
 @router.get("", response_model=NotificationList)
@@ -32,23 +35,25 @@ def get_notifications(
     current_user: User = Depends(require_any_authenticated),
     db: Session = Depends(get_db),
 ) -> NotificationList:
-    _sync_promised_if_needed(db, current_user)
+    _sync_reminders(db, current_user)
     return list_notifications(db, current_user, limit=limit)
 
 
-@router.get("/unread-count", response_model=NotificationUnreadCount)
+@router.get("/unread-count", response_model=NotificationUnreadCount, response_model_exclude_none=True)
 def get_unread_count(
     current_user: User = Depends(require_any_authenticated),
     db: Session = Depends(get_db),
+    preview: bool = False,
 ) -> NotificationUnreadCount:
-    _sync_promised_if_needed(db, current_user)
+    _sync_reminders(db, current_user)
     return NotificationUnreadCount(
+        latest=latest_notification(db, current_user) if preview else None,
         count=unread_count(db, current_user),
         today_count=today_appointment_count(db, current_user),
     )
 
 
-@router.post("/read", response_model=NotificationUnreadCount)
+@router.post("/read", response_model=NotificationUnreadCount, response_model_exclude_none=True)
 def post_read(
     payload: NotificationReadRequest,
     current_user: User = Depends(require_any_authenticated),

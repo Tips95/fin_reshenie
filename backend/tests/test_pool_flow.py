@@ -131,6 +131,82 @@ def test_move_overdue_to_work_and_visit(db, team):
         leads.move_desk_lead(db, operator, item.id, move)
 
 
+def test_desk_results_history_and_payroll(db, team):
+    from app.models.payroll import PayrollEntry
+    from app.schemas.questionnaire import FollowupResult
+
+    operator, manager, owner = team
+    other = staff(db, UserRole.OPERATOR, "Другой", operator.organization)
+    lead = ClientQuestionnaire(organization_id=operator.organization_id, created_by_id=manager.id,
+                               assigned_manager_id=manager.id, phone="+79280001134", full_name="Иван Иванов")
+    db.add(lead)
+    db.commit()
+    lead = leads.request_call_center_followup(db, manager, lead.id)
+    requested = lead.followup_requested_at
+    tomorrow = local_today() + timedelta(days=1)
+    missed = FollowupResult(result="no_answer", day=tomorrow, time="12:30", requested_at=requested)
+    with pytest.raises(HTTPException) as denied:
+        leads.record_followup_result(db, manager, lead.id, missed)
+    assert denied.value.status_code == 403
+    leads.record_followup_result(db, operator, lead.id, missed)
+    assert lead.next_call_at == tomorrow and lead.next_call_time == "12:30"
+    assert "Не ответил" in leads.list_desk_followups(db, operator)[0].contact_comment
+    assert lead.brought_by_id is None and not lead.followup_by_id
+    booked = FollowupResult(result="visit", day=tomorrow, requested_at=requested, comment="Придёт с паспортом")
+    leads.record_followup_result(db, operator, lead.id, booked)
+    assert lead.appointment_confirmed_at and lead.appointment_at == tomorrow and not lead.next_call_at
+    assert lead.followup_by_id == operator.id and not lead.brought_by_id
+    assert "Дожала до визита" in leads.list_desk_followups(db, owner)[0].contact_comment
+    assert leads.call_center_payouts(db, operator).total_amount == 0
+    month = local_today().strftime("%Y-%m")
+    history = leads.desk_history(db, operator, month)
+    assert len(history) == 2 and any("Придёт с паспортом" in row["comment"] for row in history)
+    assert len(leads.desk_history(db, owner, month)) == 2
+    assert leads.desk_history(db, other, month) == []
+    leads.mark_showed(db, manager, lead.id)
+    with pytest.raises(HTTPException):
+        leads.record_followup_result(db, operator, lead.id, missed)
+    assert leads.call_center_payouts(db, operator).total_amount == 500
+    paid = PayrollEntry(organization_id=owner.organization_id, employee_id=operator.id,
+                        entry_key="operator", label="Колл-центр", period_month=local_today().replace(day=1),
+                        amount=300, paid_at=datetime.now(timezone.utc), updated_by=owner.id)
+    db.add(paid)
+    db.commit()
+    assert leads.call_center_payouts(db, operator).paid_by_month == {month: 300}
+    assert leads.call_center_payouts(db, other).paid_by_month == {}
+    paid.amount = 700
+    db.commit()
+    assert leads.call_center_payouts(db, owner).paid_by_month == {month: 500}
+    paid.cancelled_at = datetime.now(timezone.utc)
+    db.commit()
+    assert leads.call_center_payouts(db, operator).paid_by_month == {}
+
+
+def test_finish_followup_without_closing_client(db, team):
+    from app.schemas.questionnaire import FollowupResult
+    from app.services.workspace import work_today
+
+    operator, manager, owner = team
+    lead = ClientQuestionnaire(organization_id=operator.organization_id, created_by_id=manager.id,
+                               assigned_manager_id=manager.id, lead_status=LeadStatus.CONVERTED,
+                               converted_at=datetime.now(timezone.utc) - timedelta(days=1))
+    db.add(lead)
+    db.commit()
+    lead = leads.request_call_center_followup(db, manager, lead.id)
+    stamp = lead.followup_requested_at
+    leads.record_followup_result(db, operator, lead.id, FollowupResult(
+        requested_at=stamp, result="callback", day=local_today() + timedelta(days=1), time="11:00",
+    ))
+    assert work_today(db, operator)[0]["action"] == "Перезвонить в 11:00"
+    done = FollowupResult(requested_at=stamp, result="done", comment="Документы переданы")
+    leads.record_followup_result(db, operator, lead.id, done)
+    assert lead.lead_status == LeadStatus.CONVERTED and lead.next_call_at is None
+    assert not leads.list_desk_followups(db, operator)
+    assert not work_today(db, operator)
+    with pytest.raises(HTTPException):
+        leads.record_followup_result(db, operator, lead.id, done)
+
+
 def test_office_visit_paid_once_before_conversion(db, team):
     from app.services.payroll import _commissions
 
@@ -179,6 +255,17 @@ def test_timeout_is_final_once_per_person_per_round(db, team, count):
     assert all(row.release_reason == "timeout" and row.released_at and not row.accepted_at for row in history)
     alerts = db.scalars(select(Notification.recipient_id).where(Notification.kind == "pool_attention")).all()
     assert len(alerts) == 3 and set(alerts) == {operator.id, head.id, owner.id}
+    from app.services.notifications import list_notifications
+    for recipient in (owner, head, operator):
+        messages = [row for row in list_notifications(db, recipient).items
+                    if row.kind in {"pool_timeout", "pool_attention"}]
+        assert len(messages) == count
+        assert all(any(person.full_name in row.title for row in messages) for person in managers)
+        link = "/questionnaires?pool=" if recipient == operator else "/leads?lead_id="
+        assert all(row.link == link + str(item.id) for row in messages)
+    for person in managers:
+        messages = list_notifications(db, person).items
+        assert any("Время принятия" in row.title for row in messages)
     stats = leads.pool_manager_stats(db, owner)
     assert sum(row.missed for row in stats) == count
     assert sum(row.received for row in stats) == count

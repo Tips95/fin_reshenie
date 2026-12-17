@@ -1093,7 +1093,21 @@ export interface CallCenterPayoutItem {
   operator_name?: string | null;
 }
 
+export type FollowupOutcome = "answered" | "no_answer" | "callback" | "visit" | "done";
+
+export interface DeskHistoryEntry {
+  id: string;
+  questionnaire_id: string;
+  created_at: string;
+  operator_name: string;
+  full_name: string;
+  phone: string;
+  outcome: LeadCallOutcome;
+  comment: string | null;
+}
+
 export interface CallCenterPayouts {
+  paid_by_month: Record<string, string>;
   total_amount: string;
   items: CallCenterPayoutItem[];
 }

@@ -36,9 +36,11 @@ from app.models.enums import (
     UserRole,
 )
 from app.models.user import User
-from app.services.phone import normalize_phone
+from app.models.payroll import PayrollEntry
+from app.services.phone import normalize_phone, month_bounds
 from app.schemas.questionnaire import (
     DeskMove,
+    FollowupResult,
     DeskLeadCreate,
     DeskLeadUpdate,
     PoolLeadAccept,
@@ -85,6 +87,7 @@ from app.services.client_duplicates import (
 from app.services.document_collection import create_document_collection
 from app.services.funnel import try_ensure_first_payment_task_for_manager_client
 from app.services.notifications import (
+    followup_link,
     lead_title,
     notify,
     notify_agent_about_lead,
@@ -153,16 +156,15 @@ AGENT_DUPLICATE_MESSAGE = (
 
 
 def _operator_queue_visible(item: ClientQuestionnaire) -> bool:
-    if item.created_at is None:
-        return False
-    return to_local_date(item.created_at) >= OPERATOR_QUEUE_FROM
+    return any(value is not None and to_local_date(value) >= OPERATOR_QUEUE_FROM
+               for value in (item.created_at, item.followup_requested_at))
 
 
 def manager_can_access_questionnaire(item: ClientQuestionnaire, user: User) -> bool:
     """Менеджер видит свои лиды, анкеты закреплённых за ним клиентов и лиды своих
     удалённых менеджеров (куратор удалённых менеджеров — лиды всех агентов). Агент — только тех, кого привёл сам. Руководитель,
     начальник отдела и сотрудник сбора документов видят все анкеты организации.
-    Колл-центр — только лиды с OPERATOR_QUEUE_FROM (старый бэклог скрыт)."""
+    Колл-центр — новые анкеты и явно переданные на дожим с OPERATOR_QUEUE_FROM."""
     if user.role == UserRole.AGENT:
         return item.source_agent_id == user.id
     if user.role == UserRole.OPERATOR:
@@ -185,7 +187,8 @@ def _apply_questionnaire_visibility_filter(stmt, user: User):
         return stmt.where(ClientQuestionnaire.source_agent_id == user.id)
     if user.role == UserRole.OPERATOR:
         day_start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
-        return stmt.where(ClientQuestionnaire.created_at >= day_start)
+        return stmt.where(or_(ClientQuestionnaire.created_at >= day_start,
+                              ClientQuestionnaire.followup_requested_at >= day_start))
     if user.role != UserRole.MANAGER:
         return stmt
     assigned_to_manager = exists(
@@ -885,7 +888,7 @@ def _restart_lost_pool_lead(db: Session, item: ClientQuestionnaire) -> None:
         _start_pool_assignment(db, item, item.assigned_manager_id, item.pool_assigned_at)
 
 
-def _notify_pool_attention(db: Session, item: ClientQuestionnaire) -> None:
+def _notify_pool_attention(db: Session, item: ClientQuestionnaire, missed: User | None = None) -> None:
     recipients = db.scalars(
         select(User.id).where(
             User.organization_id == item.organization_id,
@@ -899,8 +902,9 @@ def _notify_pool_attention(db: Session, item: ClientQuestionnaire) -> None:
         recipient_ids=recipients,
         organization_id=item.organization_id,
         kind="pool_attention",
-        title=f"Нужен ответственный: {item.full_name}"[:255],
-        body="Нет доступного менеджера. Назначьте вручную.",
+        title=(f"{missed.full_name} пропустил(а) лид" if missed else f"Нужен ответственный: {item.full_name}")[:255],
+        body=(f"{item.full_name or item.phone} · за {POOL_ACCEPT_MINUTES} минут лид не принят. Назначьте вручную."
+              if missed else "Нет доступного менеджера. Назначьте вручную."),
         link="/questionnaires",
         questionnaire_id=item.id,
     )
@@ -956,7 +960,7 @@ def create_pool_lead(db: Session, user: User, payload: PoolLeadCreate) -> Client
             kind="pool_lead",
             title=f"Новый лид: {item.full_name}"[:255],
             body=note,
-            link="/leads",
+            link=f"/leads?lead_id={item.id}",
             questionnaire_id=item.id,
             actor=user,
             push=True,
@@ -1148,6 +1152,7 @@ def pass_expired_pool_leads(db: Session) -> int:
                 ClientQuestionnaire.pool_accepted_at.is_(None),
                 ClientQuestionnaire.pool_needs_attention.is_(False),
                 ClientQuestionnaire.pool_assigned_at <= deadline,
+                ClientQuestionnaire.archived_at.is_(None),
                 ClientQuestionnaire.client_id.is_(None),
                 ClientQuestionnaire.assigned_manager.has(User.role.in_(POOL_ASSIGN_ROLES)),
                 ClientQuestionnaire.lead_status.notin_(
@@ -1161,7 +1166,7 @@ def pass_expired_pool_leads(db: Session) -> int:
     )
     moved = 0
     timed_out = 0
-    operators: dict[UUID, list[UUID]] = {}
+    supervisors: dict[UUID, list[UUID]] = {}
     for item in items:
         previous = db.get(User, item.assigned_manager_id)
         if previous is None or previous.role not in POOL_ASSIGN_ROLES:
@@ -1214,20 +1219,26 @@ def pass_expired_pool_leads(db: Session) -> int:
             old_value=previous.full_name,
             new_value=f"{nxt.full_name} · {POOL_ACCEPT_MINUTES} минут без принятия" if nxt else "Нужен ответственный",
         )
+        notify(
+            db, recipient_ids=(previous.id,), organization_id=item.organization_id,
+            kind="pool_lead", title=f"Время принятия истекло · {item.full_name}"[:255],
+            body=f"Лид не принят за {POOL_ACCEPT_MINUTES} минут и снят с вас.",
+            link="/leads", questionnaire_id=item.id, collapse=True,
+        )
         if nxt is None:
-            _notify_pool_attention(db, item)
+            _notify_pool_attention(db, item, previous)
             continue
         # Уведомления читают текущее назначение через db.get в той же сессии.
         db.refresh(item, attribute_names=["assigned_manager_id", "pool_assigned_at", "lead_status"])
         _start_pool_assignment(db, item, nxt.id, now)
-        if item.organization_id not in operators:
-            operators[item.organization_id] = list(
+        if item.organization_id not in supervisors:
+            supervisors[item.organization_id] = list(
                 db.scalars(
                     select(User.id).where(
                         User.organization_id == item.organization_id,
                         User.deleted_at.is_(None),
                         User.is_active.is_(True),
-                        User.role == UserRole.OPERATOR,
+                        User.role.in_(LEAD_ASSIGN_ROLES),
                     )
                 )
             )
@@ -1238,31 +1249,19 @@ def pass_expired_pool_leads(db: Session) -> int:
             kind="pool_lead",
             title=f"Новый лид: {item.full_name}"[:255],
             body=f"Предыдущий менеджер не принял его за {POOL_ACCEPT_MINUTES} минут",
-            link="/leads",
+            link=f"/leads?lead_id={item.id}",
             questionnaire_id=item.id,
             push=True,
         )
         notify(
             db,
-            recipient_ids=(previous.id,),
+            recipient_ids=supervisors[item.organization_id],
             organization_id=item.organization_id,
-            kind="pool_lead",
-            title=f"Лид ушёл дальше: {item.full_name}"[:255],
-            body=f"{POOL_ACCEPT_MINUTES} минут без принятия в работу",
-            link="/leads",
+            kind="pool_timeout",
+            title=f"Пропуск лида · {previous.full_name}"[:255],
+            body=f"{item.full_name or item.phone} · за {POOL_ACCEPT_MINUTES} минут лид не принят. Теперь у {nxt.full_name}.",
+            link=f"/leads?lead_id={item.id}",
             questionnaire_id=item.id,
-            collapse=True,
-        )
-        notify(
-            db,
-            recipient_ids=operators[item.organization_id],
-            organization_id=item.organization_id,
-            kind="pool_lead",
-            title=f"{item.full_name} не приняли за {POOL_ACCEPT_MINUTES} минут"[:255],
-            body=f"Был у {previous.full_name}, теперь у {nxt.full_name}",
-            link="/questionnaires",
-            questionnaire_id=item.id,
-            collapse=True,
         )
         moved += 1
     if timed_out:
@@ -1404,7 +1403,7 @@ def _move_pool_lead(
         kind="pool_lead",
         title=f"Вам передали лид: {item.full_name}"[:255],
         body="Лид закреплён за вами и не уйдёт по таймеру" if sticky else item.notes,
-        link="/leads",
+        link=f"/leads?lead_id={item.id}",
         questionnaire_id=item.id,
         actor=user,
         collapse=True,
@@ -1630,6 +1629,33 @@ def _ensure_followup_actor(user: User) -> None:
         )
 
 
+def list_desk_followups(db: Session, user: User) -> list[ClientQuestionnaire]:
+    """Запрос по готовой анкете допустим, но конверсия после запроса завершает дожим."""
+    _ensure_operator(user)
+    q = ClientQuestionnaire
+    latest = select(QuestionnaireCall.id).join(User, User.id == QuestionnaireCall.created_by_id).where(
+        QuestionnaireCall.questionnaire_id == q.id,
+        QuestionnaireCall.created_at >= q.followup_requested_at,
+        User.role == UserRole.OPERATOR,
+    ).order_by(
+        QuestionnaireCall.created_at.desc(), QuestionnaireCall.id.desc()
+    ).limit(1).correlate(q).scalar_subquery()
+    stmt = select(q).outerjoin(QuestionnaireCall, QuestionnaireCall.id == latest).options(
+        with_expression(q.contact_comment, QuestionnaireCall.comment),
+        with_expression(q.contact_outcome, QuestionnaireCall.outcome),
+        defer(q.debts), defer(q.assets), defer(q.documents), defer(q.installment_schedule),
+        joinedload(q.created_by).load_only(User.full_name),
+        joinedload(q.assigned_manager).load_only(User.full_name, User.role),
+        joinedload(q.source_agent).load_only(User.full_name),
+    ).where(
+        q.organization_id == user.organization_id,
+        q.archived_at.is_(None), q.showed_at.is_(None),
+        q.followup_requested_at.is_not(None), q.lead_status != LeadStatus.UNQUALIFIED,
+        or_(q.converted_at.is_(None), q.followup_requested_at > q.converted_at),
+    ).order_by(q.followup_requested_at.desc(), q.id.desc())
+    return list(db.scalars(_apply_questionnaire_visibility_filter(stmt, user).execution_options(populate_existing=True)))
+
+
 def request_call_center_followup(
     db: Session,
     user: User,
@@ -1642,7 +1668,9 @@ def request_call_center_followup(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Лид закрыт")
     if item.showed_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Клиент уже пришёл")
-    if item.followup_requested_at is not None:
+    if (item.followup_requested_at is not None
+            and to_local_date(item.followup_requested_at) >= OPERATOR_QUEUE_FROM
+            and (not item.converted_at or _as_utc(item.followup_requested_at) > _as_utc(item.converted_at))):
         return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
     item.followup_requested_at = datetime.now(timezone.utc)
     if item.lead_status == LeadStatus.NEW:
@@ -1662,7 +1690,7 @@ def request_call_center_followup(
         kind="lead_followup",
         title=f"{(item.full_name or '').strip() or item.phone} на дожим",
         body="Менеджер передал лид. Нужно дожать до визита.",
-        link=f"/questionnaires/{item.id}",
+        link=followup_link(item.id),
         questionnaire_id=item.id,
         actor=user,
         collapse=True,
@@ -1684,6 +1712,92 @@ def cancel_call_center_followup(
     item.followup_requested_at = None
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
+def desk_history(db: Session, user: User, month: str) -> list[dict]:
+    _ensure_operator(user)
+    first, last = month_bounds(month)
+    start, _ = local_day_bounds(first)
+    _, end = local_day_bounds(last)
+    call = QuestionnaireCall
+    q = ClientQuestionnaire
+    stmt = (
+        select(call.id, call.questionnaire_id, call.created_at, call.outcome, call.comment,
+               User.full_name.label("operator_name"), q.full_name, q.phone)
+        .join(q, q.id == call.questionnaire_id)
+        .join(User, User.id == call.created_by_id)
+        .where(call.organization_id == user.organization_id, q.organization_id == user.organization_id,
+               User.organization_id == user.organization_id, q.archived_at.is_(None),
+               call.created_at >= start, call.created_at < end)
+        .order_by(call.created_at.desc(), call.id.desc())
+    )
+    if user.role == UserRole.OPERATOR:
+        stmt = stmt.where(call.created_by_id == user.id)
+    else:
+        stmt = stmt.where(User.role == UserRole.OPERATOR)
+    return [dict(row) for row in db.execute(_apply_questionnaire_visibility_filter(stmt, user)).mappings()]
+
+
+def record_followup_result(db: Session, user: User, questionnaire_id: UUID, payload: FollowupResult) -> None:
+    if user.role != UserRole.OPERATOR:
+        raise HTTPException(403, "Результат записывает оператор")
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user, for_update=True)
+    if (not item.followup_requested_at or _as_utc(item.followup_requested_at) != _as_utc(payload.requested_at)
+            or item.showed_at or item.lead_status == LeadStatus.UNQUALIFIED
+            or (item.converted_at and _as_utc(item.converted_at) >= _as_utc(item.followup_requested_at))):
+        raise HTTPException(409, "Дожим уже изменён или завершён. Обновите список.")
+    if item.pool_intake and not item.pool_accepted_at and item.lead_status != LeadStatus.CONVERTED:
+        raise HTTPException(409, "Сначала менеджер должен принять заявку")
+    now = local_now()
+    result = payload.result
+    note = payload.comment.strip()
+    if result in ("answered", "done") and not note:
+        raise HTTPException(422, "Кратко опишите итог разговора")
+    label = {"answered": "Дозвонилась", "no_answer": "Не ответил", "callback": "Перезвонить",
+             "visit": "Дожала до визита", "done": "Дожим завершён"}[result]
+    if result in ("callback", "no_answer"):
+        if not payload.day or not payload.time or (payload.day, payload.time) <= (now.date(), now.strftime("%H:%M")):
+            raise HTTPException(422, "Укажите будущее время звонка")
+        if item.appointment_at and item.appointment_at < now.date():
+            item.appointment_at = None
+            item.appointment_confirmed_at = None
+        item.next_call_at = payload.day
+        item.next_call_time = payload.time
+        label += f" · звонок {payload.day:%d.%m.%Y} в {payload.time} МСК"
+    elif result == "visit":
+        if item.client_id or item.civil_case_id or item.lead_status == LeadStatus.CONVERTED:
+            raise HTTPException(409, "Клиент уже оформлен. Сохраните итог разговора без новой записи.")
+        if not payload.day or payload.day < now.date():
+            raise HTTPException(422, "Укажите дату визита начиная с сегодня")
+        manager = _desk_manager(db, user, item.assigned_manager_id or payload.manager_id)
+        if not manager:
+            raise HTTPException(422, "Выберите менеджера")
+        if item.appointment_at and item.appointment_at < now.date():
+            item.no_show_count = (item.no_show_count or 0) + 1
+        item.assigned_manager_id = manager.id
+        item.appointment_at = payload.day
+        item.appointment_confirmed_at = now.astimezone(timezone.utc)
+        item.lead_status = LeadStatus.IN_PROGRESS
+        item.next_call_at = item.next_call_time = None
+        _remember_operator(item, user)
+        _notify_assigned_manager_about_appointment(db, item, user)
+        label += f" · {payload.day:%d.%m.%Y}"
+    elif result == "done":
+        item.followup_requested_at = None
+        item.next_call_at = item.next_call_time = None
+    elif item.next_call_at and (item.next_call_at, item.next_call_time or "") <= (now.date(), now.strftime("%H:%M")):
+        item.next_call_at = item.next_call_time = None
+    db.add(QuestionnaireCall(
+        organization_id=user.organization_id, questionnaire_id=item.id, created_by_id=user.id,
+        outcome=LeadCallOutcome.NO_ANSWER if result == "no_answer" else LeadCallOutcome.ANSWERED,
+        created_at=now.astimezone(timezone.utc),
+        comment=label + (f" — {note}" if note else ""),
+    ))
+    item.last_call_at = now.astimezone(timezone.utc)
+    item.call_attempts = (item.call_attempts or 0) + 1
+    log_audit(db, user=user, entity_type="client_questionnaire", entity_id=item.id,
+              action=AuditAction.UPDATE, field_name="followup_result", new_value=result)
+    db.commit()
 
 
 def confirm_visit(db: Session, user: User, questionnaire_id: UUID) -> ClientQuestionnaire:
@@ -1751,6 +1865,11 @@ def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuesti
         item.brought_by_id = item.followup_by_id
     if item.pool_intake and not item.brought_by_id and item.created_by and item.created_by.role == UserRole.OPERATOR:
         item.brought_by_id = item.created_by_id
+    if item.brought_by_id:
+        notify(db, recipient_ids=(item.brought_by_id,), organization_id=item.organization_id,
+               kind="desk_visit", title=f"Визит отмечен · {lead_title(item)}"[:255],
+               body=f"{user.full_name} отметил(а) приход клиента в офис.",
+               link=f"/questionnaires?lead={item.id}", questionnaire_id=item.id, actor=user)
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
@@ -1879,13 +1998,13 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
         for row in db.execute(
             select(
                 ClientQuestionnaire.client_id,
-                ClientQuestionnaire.showed_at,
-                ClientQuestionnaire.pool_contract_on,
+                func.min(ClientQuestionnaire.showed_at).label("showed_at"),
+                func.min(ClientQuestionnaire.pool_contract_on).label("pool_contract_on"),
             ).where(
                 ClientQuestionnaire.organization_id == user.organization_id,
                 ClientQuestionnaire.pool_intake.is_(True),
                 ClientQuestionnaire.client_id.is_not(None),
-            )
+            ).group_by(ClientQuestionnaire.client_id)
         )
     }
     items: list[CallCenterPayoutItem] = []
@@ -1895,7 +2014,7 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
         items.append(CallCenterPayoutItem(
             kind="pool_client", title=visit.full_name or visit.phone,
             happened_on=to_local_date(visit.showed_at), amount=CALL_CENTER_POOL_CLIENT_FEE,
-            ready=True, operator_name=operator_names.get(visit.brought_by_id),
+            ready=True, operator_name=operator_names.get(visit.brought_by_id), operator_id=visit.brought_by_id,
         ))
     for client in clients:
         operator_name = operator_names.get(client.brought_by_id)
@@ -1910,6 +2029,7 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
                         happened_on=to_local_date(events.showed_at),
                         amount=CALL_CENTER_POOL_CLIENT_FEE,
                         ready=True,
+                        operator_id=client.brought_by_id,
                         operator_name=operator_name,
                     )
                 )
@@ -1922,6 +2042,7 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
                         happened_on=events.pool_contract_on or client.contract_date,
                         amount=CALL_CENTER_POOL_CONTRACT_FEE,
                         ready=True,
+                        operator_id=client.brought_by_id,
                         operator_name=operator_name,
                     )
                 )
@@ -1936,6 +2057,7 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
                 happened_on=client.contract_date,
                 amount=call_center_contract_fee(client.contract_date) if ready else CALL_CENTER_POOL_CONTRACT_FEE,
                 ready=ready,
+                operator_id=client.brought_by_id,
                 operator_name=operator_name,
             )
         )
@@ -1950,9 +2072,26 @@ def call_center_payouts(db: Session, user: User) -> CallCenterPayouts:
                 amount=fee,
                 ready=True,
                 operator_name=operator_names.get(case.brought_by_id),
+                operator_id=case.brought_by_id,
             )
         )
-    return CallCenterPayouts(total_amount=total, items=items)
+    # Как в ведомости: оплаченная сумма ограничена начислениями конкретного сотрудника.
+    accrued = {}
+    for row in items:
+        if row.ready:
+            key = (row.operator_id, row.happened_on.replace(day=1))
+            accrued[key] = accrued.get(key, Decimal(0)) + row.amount
+    paid = {}
+    entries = select(PayrollEntry).where(
+        PayrollEntry.organization_id == user.organization_id,
+        PayrollEntry.entry_key == "operator", PayrollEntry.employee_id.in_(operator_ids),
+        PayrollEntry.cancelled_at.is_(None), PayrollEntry.paid_at.is_not(None),
+    )
+    for entry in db.scalars(entries):
+        month = entry.period_month.strftime("%Y-%m")
+        earned = accrued.get((entry.employee_id, entry.period_month), Decimal(0))
+        paid[month] = paid.get(month, Decimal(0)) + min(earned, entry.amount)
+    return CallCenterPayouts(total_amount=total, items=items, paid_by_month=paid)
 
 
 def update_questionnaire(

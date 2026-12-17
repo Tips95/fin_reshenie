@@ -135,7 +135,11 @@ def work_today(db: Session, user: User) -> list[dict]:
             Lead.appointment_confirmed_at, Lead.pool_assigned_at, Lead.pool_accepted_at,
             Lead.followup_requested_at,
         ), user).where(
-            Lead.lead_status.notin_([LeadStatus.UNQUALIFIED, LeadStatus.CONVERTED]),
+            Lead.lead_status != LeadStatus.UNQUALIFIED,
+            or_(Lead.lead_status != LeadStatus.CONVERTED,
+                and_(Lead.followup_requested_at.is_not(None), Lead.next_call_at.is_not(None),
+                     or_(Lead.converted_at.is_(None), Lead.followup_requested_at > Lead.converted_at)))
+            if user.role == UserRole.OPERATOR else Lead.lead_status != LeadStatus.CONVERTED,
             Lead.showed_at.is_(None), Lead.pool_needs_attention.is_(False),
         )
         if user.role in CLIENT_OWNER_ROLES:

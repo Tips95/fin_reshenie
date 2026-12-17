@@ -587,7 +587,7 @@ function QuestionnairesGate() {
   const params = useSearchParams();
   const { user, loading } = useAuth();
   if (loading || !user) return <LoadingState text="Загрузка..." />;
-  if (isCallOperator(user)) return <div className="page-stack"><WorkToday /><CallDeskBoard /></div>;
+  if (isCallOperator(user)) return <CallDeskBoard />;
   if (user.role === "call_center") return <div className="page-stack"><WorkToday /><QuestionnairesPageContent /></div>;
   const desk = user.role === "owner" && params.get("view") === "desk";
   return (

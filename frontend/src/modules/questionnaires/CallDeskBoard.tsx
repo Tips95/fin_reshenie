@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import { Button, EmptyState, FormField, Input, LoadingState, Modal, PageHeader, PhoneInput, Toast } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
@@ -15,12 +15,15 @@ import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
 import { LeadPoolQueue } from "./LeadPoolQueue";
 import { LeadRefreshError, notifyLeadChange, useLeadQuery } from "./useLeadPool";
 import { DeskMoveDialog, type DeskStage } from "./DeskMoveDialog";
+import { WorkToday } from "../workspace/WorkToday";
+import { CallHistoryTimeline } from "./CallHistoryTimeline";
+import { DeskHistory, Earnings, FollowupDialog } from "./DeskResults";
 import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
 import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/LeadActionModal";
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
 import type { CallCenterPayouts, LeadManagerOption, Questionnaire, QuestionnaireBrief } from "@/lib/types";
 
-type TabId = "board" | "dozhim" | "mine" | "missed" | "visit" | "pay";
+type TabId = "board" | "dozhim" | "mine" | "missed" | "visit" | "history" | "pay";
 
 const lanes = [
   ["late", "Просрочено", "border-rose-500"],
@@ -47,14 +50,14 @@ function laneOf(item: QuestionnaireBrief, today: string, time: string) {
 
 const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   {
+    id: "dozhim",
+    label: "Дожим",
+    hint: "После разговора нажмите «Итог звонка». Здесь же появится последняя договорённость.",
+  },
+  {
     id: "board",
     label: "Воронка",
     hint: "Перетащите карточку в «В работе» для звонка или в «Записаны» для визита. Просрочка определяется автоматически.",
-  },
-  {
-    id: "dozhim",
-    label: "Дожим",
-    hint: "Менеджер передал клиента — позвоните и пригласите в офис",
   },
   {
     id: "mine",
@@ -71,10 +74,11 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
     label: "Визиты",
     hint: "Подтвердите «иду» или проверьте, кто сегодня в офисе",
   },
+  { id: "history", label: "История", hint: "Звонки по клиентам за выбранный месяц. Нажмите на строку, чтобы открыть карточку." },
   {
     id: "pay",
-    label: "Начисления",
-    hint: "С 16.12.2026 за визит в офис — 500 ₽, за договор по банкротству — 1 000 ₽, за гражданское дело — 5%.",
+    label: "Выплаты",
+    hint: "Бонусы за визиты и договоры. Оклад и другие выплаты здесь не учитываются.",
   },
 ];
 
@@ -91,10 +95,6 @@ function dayOf(value: string | null | undefined): string {
 
 function isOpenLead(item: QuestionnaireBrief): boolean {
   return item.lead_status !== "converted" && item.lead_status !== "unqualified";
-}
-
-function isDozhim(item: QuestionnaireBrief): boolean {
-  return Boolean(item.followup_requested_at) && !item.showed_at && isOpenLead(item);
 }
 
 function isMissed(item: QuestionnaireBrief, today: string): boolean {
@@ -155,8 +155,16 @@ export function CallDeskBoard({
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<TabId>("board");
+  const [tab, setTab] = useState<TabId>("dozhim");
+  const [resultItem, setResultItem] = useState<QuestionnaireBrief | null>(null);
+  const funnel = tab === "board" || tab === "mine" || tab === "missed" || tab === "visit";
   const visits = useLeadQuery(questionnairesApi.visitCounts, 30000);
+  const followups = useLeadQuery(questionnairesApi.followups, 10000);
+  const refreshFollowups = followups.refresh;
+  const params = useSearchParams();
+  const followupId = params.get("followup");
+  const leadId = params.get("lead");
+  const poolId = params.get("pool");
   const [move, setMove] = useState<{ item: QuestionnaireBrief; stage: DeskStage } | null>(null);
   const [drag, setDrag] = useState<QuestionnaireBrief | null>(null);
   const [hover, setHover] = useState<DeskStage | null>(null);
@@ -171,8 +179,8 @@ export function CallDeskBoard({
     };
   }, []);
   const [intakeOpen, setIntakeOpen] = useState(false);
-  const showPayouts = tab === "pay" && !intakeOpen;
-  const [payouts, setPayouts] = useState<CallCenterPayouts | null>(null);
+  const payments = useLeadQuery(questionnairesApi.payouts, 120000);
+  const payouts = payments.data;
   const [openId, setOpenId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" | "info" } | null>(
     null,
@@ -182,33 +190,37 @@ export function CallDeskBoard({
   const [intakeError, setIntakeError] = useState<string | null>(null);
   const [intakeBusy, setIntakeBusy] = useState(false);
 
+  useEffect(() => {
+    const target = followupId || leadId || poolId;
+    if (mode !== "operator" || !target || !/^[a-f0-9-]{36}$/i.test(target)) return;
+    setIntakeOpen(Boolean(poolId));
+    setSearch("");
+    setTab(followupId ? "dozhim" : "board");
+    setOpenId(poolId ? null : target);
+    refreshFollowups();
+  }, [mode, followupId, leadId, poolId, refreshFollowups]);
+
   function mergeItem(next: Questionnaire) {
+    refreshFollowups();
     setItems((rows) => rows.map((row) => (row.id === next.id ? { ...row, ...next } : row)));
   }
 
   useEffect(() => {
-    if (intakeOpen) return;
+    if (intakeOpen || !funnel) return;
     let alive = true;
     const handle = window.setTimeout(() => {
       void (async () => {
         setLoading(true);
         try {
-          if (showPayouts) {
-            const payments = await questionnairesApi.payouts();
-            if (!alive) return;
-            setPayouts(payments);
-          } else {
-            const next = await questionnairesApi.list({
-              search: search.trim().length >= 2 ? search.trim() : undefined,
-            });
-            if (!alive) return;
-            setItems(next);
-          }
+          const next = await questionnairesApi.list({
+            search: search.trim().length >= 2 ? search.trim() : undefined,
+          });
+          if (!alive) return;
+          setItems(next);
           setError(null);
           setUpdatedAt(new Date().toISOString());
         } catch (err) {
-          if (alive) setError(err instanceof ApiRequestError ? err.message :
-            showPayouts ? "Не удалось обновить начисления" : "Не удалось загрузить очередь");
+          if (alive) setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить очередь");
         } finally {
           if (alive) setLoading(false);
         }
@@ -218,14 +230,16 @@ export function CallDeskBoard({
       alive = false;
       window.clearTimeout(handle);
     };
-  }, [search, reloadToken, retry, showPayouts, intakeOpen]);
+  }, [search, reloadToken, retry, funnel, intakeOpen]);
 
   const today = moscowDay.format(clock);
   const time = moscowTime.format(clock);
   const tomorrow = addDaysIsoDate(1, today);
 
   const queues = useMemo(() => {
-    const dozhim = sortByCreated(items.filter(isDozhim));
+    const term = search.trim().toLowerCase();
+    const dozhim = (followups.data ?? []).filter(item =>
+      term.length < 2 || item.full_name.toLowerCase().includes(term) || item.phone.includes(term));
     const mine = sortByCreated(items.filter((item) => isMine(item, user?.id, mode)));
     const missed = sortByCreated(items.filter((item) => isMissed(item, today)));
     const confirm = sortByCreated(items.filter((item) => needsConfirm(item, today, tomorrow)));
@@ -235,12 +249,15 @@ export function CallDeskBoard({
       ...officeToday.filter((item) => !confirm.some((row) => row.id === item.id)),
     ]);
     return { dozhim, mine, missed, visit, confirm, officeToday };
-  }, [items, today, tomorrow, user?.id, mode]);
+  }, [items, followups.data, search, today, tomorrow, user?.id, mode]);
 
   const board = useMemo(() => {
-    const rows = new Map([...queues.mine, ...queues.dozhim, ...queues.missed, ...queues.visit].map(item => [item.id, item]));
+    const rows = new Map([...queues.mine, ...queues.missed, ...queues.visit].map(item => [item.id, item]));
     for (const item of items) {
       if (item.appointment_at && !item.showed_at && isOpenLead(item)) rows.set(item.id, item);
+    }
+    for (const item of queues.dozhim) {
+      if (isOpenLead(item)) rows.set(item.id, item);
     }
     const result: Record<typeof lanes[number][0], QuestionnaireBrief[]> = { late: [], new: [], working: [], visit: [] };
     for (const item of sortByCreated(Array.from(rows.values()))) {
@@ -255,6 +272,7 @@ export function CallDeskBoard({
     mine: queues.mine.length,
     missed: queues.missed.length,
     visit: queues.visit.length,
+    history: 0,
     pay: payouts?.items.length ?? 0,
   };
 
@@ -291,6 +309,8 @@ export function CallDeskBoard({
   function card(item: QuestionnaireBrief) {
     return <WorkCard key={item.id} item={item} today={today} tomorrow={tomorrow}
       busy={busyId === item.id} onOpen={() => setOpenId(item.id)}
+      onResult={mode === "operator" && item.followup_requested_at && !waitingForManager(item) && item.lead_status !== "unqualified"
+        ? () => setResultItem(item) : undefined}
       onConfirm={() => void confirmComing(item)}
       onMove={(stage) => setMove({ item, stage })}
       onDrag={tab === "board" ? (value) => { setDrag(value); setHover(null); } : undefined} />;
@@ -312,7 +332,10 @@ export function CallDeskBoard({
                   Записать самостоятельно
                 </Button>
               )}
-              <Button type="button" onClick={() => setIntakeOpen(!intakeOpen)}>
+              <Button type="button" onClick={() => {
+                if (poolId) router.replace("/questionnaires", { scroll: false });
+                setIntakeOpen(!intakeOpen);
+              }}>
                 {intakeOpen ? "Вернуться к звонкам" : "+ Заявка и раздача"}
               </Button>
             </div>
@@ -320,7 +343,11 @@ export function CallDeskBoard({
         }
       />
 
-      <div className="grid grid-cols-2 gap-3">
+      {resultItem && <FollowupDialog item={resultItem} close={() => setResultItem(null)} saved={() => {
+        setResultItem(null);
+        setToast({ tone: "success", message: "Итог сохранён в истории звонков" });
+      }} />}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         {(["today", "month"] as const).map(period => (
           <section key={period} className="rounded-xl border border-border bg-surface p-3 shadow-soft sm:px-5">
             <h2 className="text-sm font-medium">{period === "today" ? "Пришли сегодня" : "Пришли за месяц"}</h2>
@@ -331,8 +358,18 @@ export function CallDeskBoard({
             <p className="mt-1 text-xs text-muted">{period === "today" ? formatDate(today) : `С ${formatDate(today.slice(0, 8) + "01")}`} · МСК</p>
           </section>
         ))}
+        <button type="button" className="col-span-2 rounded-xl border border-brand-200 bg-brand-50 p-3 text-left shadow-soft hover:border-brand-500 sm:px-5 lg:col-span-1"
+          onClick={() => { setIntakeOpen(false); setTab("pay"); payments.refresh(); }}>
+          <span className="mb-1 block text-xs text-muted">Бонусы за текущий месяц →</span>
+          {payouts ? <Earnings payouts={payouts} month={today.slice(0, 7)} /> : "Начисления · —"}
+        </button>
       </div>
+      <LeadRefreshError query={payments} />
       <LeadRefreshError query={visits} />
+      {mode === "operator" && !intakeOpen && <details className="rounded-xl border border-border bg-surface px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium">Ближайшие дела и просрочки</summary>
+        <WorkToday key={retry} />
+      </details>}
       {move && <DeskMoveDialog item={move.item} initial={move.stage} onClose={() => setMove(null)} />}
 
       {mode === "operator" ? (
@@ -431,23 +468,28 @@ export function CallDeskBoard({
 
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex flex-wrap gap-1.5">
-            {TABS.map((row) => {
-              const active = tab === row.id;
+            {TABS.filter(row => ["dozhim", "board", "history", "pay"].includes(row.id)).map((row) => {
+              const active = tab === row.id || (row.id === "board" && funnel);
               const count = counts[row.id];
               return (
                 <button
                   key={row.id}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setTab(row.id)}
+                  onClick={() => {
+                    if (row.id === "dozhim") refreshFollowups();
+                    if (row.id === "pay") payments.refresh();
+                    setSearch("");
+                    setTab(row.id);
+                  }}
                   className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
                     active
                       ? "bg-brand-600 text-white shadow-soft"
                       : "border border-border bg-surface text-foreground hover:bg-surface-muted/60"
                   }`}
                 >
-                  {mode === "owner" && row.id === "mine" ? "У оператора" : row.label}
-                  {row.id !== "pay" && (
+                  {row.label}
+                  {(row.id === "dozhim" || (row.id === "board" && funnel && !loading)) && (
                     <span
                       className={`ml-2 tabular-nums ${active ? "text-white/90" : "text-muted"}`}
                     >
@@ -458,7 +500,7 @@ export function CallDeskBoard({
               );
             })}
           </div>
-          {!showPayouts && (
+          {(funnel || tab === "dozhim") && (
             <Input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -468,26 +510,41 @@ export function CallDeskBoard({
           )}
         </div>
 
+        {funnel && <div className="flex flex-wrap gap-2">
+          {TABS.filter(row => ["board", "mine", "missed", "visit"].includes(row.id)).map(row =>
+            <button type="button" key={row.id} aria-pressed={tab === row.id} onClick={() => setTab(row.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${tab === row.id ? "bg-brand-100 text-brand-800" : "bg-surface-muted text-muted"}`}>
+              {row.id === "board" ? "Все" : row.id === "mine" && mode === "owner" ? "У оператора" : row.label} · {counts[row.id]}
+            </button>)}
+        </div>}
         <p className="text-sm text-muted">{mode === "owner" && tab === "mine" ? "Активные заявки из раздачи и лиды в работе у оператора" : activeTab.hint}</p>
 
-        <LeadRefreshError query={{ error, updatedAt, refresh: () => setRetry((value) => value + 1) }} />
+        {funnel && <LeadRefreshError query={{ error, updatedAt, refresh: () => setRetry((value) => value + 1) }} />}
+        {(tab === "dozhim" || tab === "board") && <LeadRefreshError query={followups} />}
 
         {openId ? (
           <LeadQuickModal
+            key={openId}
             id={openId}
             mode={mode}
             canAssign={canAssignLeads(user)}
-            onClose={() => setOpenId(null)}
+            onClose={() => {
+              setOpenId(null);
+              if (followupId || leadId) router.replace("/questionnaires", { scroll: false });
+            }}
+            onResult={setResultItem}
             onChanged={mergeItem}
             onError={(message) => setToast({ message, tone: "error" })}
           />
         ) : null}
 
-        {loading ? (
+        {tab === "history" ? (
+          <DeskHistory open={setOpenId} />
+        ) : tab === "pay" ? (
+          payouts ? <PayoutPanel payouts={payouts} mode={mode} /> : payments.error ? null : <LoadingState text="Загрузка выплат…" />
+        ) : (tab === "dozhim" ? !followups.data && !followups.error : loading) ? (
           <LoadingState text="Загрузка очереди..." />
-        ) : error && (tab === "pay" ? !payouts : !counts[tab]) ? null : tab === "pay" ? (
-          <PayoutPanel payouts={payouts} mode={mode} />
-        ) : tab === "board" ? (
+        ) : (tab === "dozhim" ? followups.error && !followups.data : error && !counts[tab]) ? null : tab === "board" ? (
           <div className="grid min-w-0 grid-cols-[repeat(4,minmax(245px,1fr))] gap-3 overflow-x-auto pb-3">
             {lanes.map(([key, label, border]) => {
               const target = key === "visit" || key === "working" ? key : null;
@@ -547,6 +604,7 @@ function WorkCard({
   onOpen,
   onConfirm,
   onMove,
+  onResult,
   onDrag,
 }: {
   item: QuestionnaireBrief;
@@ -556,6 +614,7 @@ function WorkCard({
   onOpen: () => void;
   onConfirm: () => void;
   onMove: (stage: DeskStage) => void;
+  onResult?: () => void;
   onDrag?: (item: QuestionnaireBrief | null) => void;
 }) {
   const tel = phoneToTelHref(item.phone);
@@ -564,7 +623,7 @@ function WorkCard({
   const missed = isMissed(item, today);
   const officeToday = isOfficeToday(item, today);
 
-  let statusLabel = item.followup_requested_at ? "Нужен дожим"
+  let statusLabel = item.followup_requested_at ? (item.contact_outcome ? "В работе" : "Новый дожим")
     : item.assigned_manager_name ? "У менеджера" : "В работе";
   let statusClass = "bg-brand-100 text-brand-800";
   if (missed) {
@@ -577,7 +636,7 @@ function WorkCard({
     statusLabel = appointmentDay === today ? "Приём сегодня — подтвердить" : "Приём завтра — подтвердить";
     statusClass = "bg-[#e6f9f7] text-[#04756c]";
   } else if (item.appointment_confirmed_at) {
-    statusLabel = "Подтверждён";
+    statusLabel = `Визит подтверждён · ${formatDate(appointmentDay)}`;
     statusClass = "bg-[#f1fbe5] text-[#4d8a00]";
   } else if (appointmentDay) {
     statusLabel = `Приём ${formatDate(appointmentDay)}`;
@@ -634,6 +693,12 @@ function WorkCard({
         <p className="mt-2 text-xs text-muted">К визиту: {item.appointment_note}</p>
       ) : null}
 
+      {appointmentDay && item.next_call_at && <p className="mt-2 text-sm font-medium">
+        Перезвонить {formatDate(item.next_call_at)} {item.next_call_time}
+      </p>}
+      {item.followup_requested_at && item.contact_comment && (
+        <p className="mt-2 break-words text-sm text-brand-800">Последний звонок · {item.contact_comment}</p>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
         {tel ? (
           <Button
@@ -646,12 +711,13 @@ function WorkCard({
             Позвонить
           </Button>
         ) : null}
-        {showConfirm ? (
+        {onResult && <Button type="button" size="sm" disabled={busy} onClick={onResult}>Итог звонка</Button>}
+        {!onResult && showConfirm ? (
           <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onConfirm}>
             {busy ? "…" : "Подтвердил «иду»"}
           </Button>
         ) : null}
-        {!waitingForManager(item) && !item.client_id && <>
+        {!onResult && !waitingForManager(item) && !item.client_id && <>
           <Button type="button" size="sm" disabled={busy} onClick={() => onMove("working")}>
             {laneOf(item, today, moscowTime.format(new Date())) === "working" ? "Перенести звонок" : "В работу"}
           </Button>
@@ -695,12 +761,10 @@ function PayoutPanel({
 
   return (
     <section className="rounded-xl border border-border bg-surface p-4 shadow-soft">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-sm font-semibold text-foreground">
-          {mode === "owner" ? "Начислено колл-центру" : "Ваши начисления"}
-        </h2>
-        <p className="text-base font-semibold tabular-nums text-foreground">{formatMoney(sum(accrued))}</p>
-      </div>
+      <h2 className="mb-2 text-sm font-semibold text-foreground">
+        {mode === "owner" ? "Бонусы колл-центра" : "Ваши бонусы"}
+      </h2>
+      <Earnings payouts={payouts} month={month} />
       <div className="my-3 flex flex-wrap items-center gap-2">
         <input aria-label="Месяц начисления" type="month" className="rounded-lg border border-border bg-surface p-2 text-sm"
           value={month} onChange={event => setMonth(event.target.value)} />
@@ -746,6 +810,7 @@ function PayoutPanel({
 }
 
 function LeadQuickModal({
+  onResult,
   id,
   mode,
   canAssign,
@@ -757,6 +822,7 @@ function LeadQuickModal({
   mode: "operator" | "owner";
   canAssign: boolean;
   onClose: () => void;
+  onResult: (item: QuestionnaireBrief) => void;
   onChanged: (next: Questionnaire) => void;
   onError: (message: string) => void;
 }) {
@@ -821,6 +887,12 @@ function LeadQuickModal({
           </EmptyState>
         ) : (
           <div className="space-y-4">
+            {mode === "operator" && item.followup_requested_at && !item.showed_at && item.lead_status !== "unqualified" && !waitingForManager(item) &&
+              <Button type="button" onClick={() => { onClose(); onResult(item); }}>Итог звонка</Button>}
+            {item.calls.length > 0 && <details>
+              <summary className="cursor-pointer text-sm font-semibold">История звонков · {item.calls.length}</summary>
+              <CallHistoryTimeline calls={item.calls} />
+            </details>}
             <CallDeskCard item={item} onUpdated={apply} onError={onError} />
             <LeadPanel
               item={item}

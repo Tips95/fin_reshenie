@@ -24,6 +24,10 @@ export default function TasksPage() {
   const router = useRouter();
   const [funnel, setFunnel] = useState<FunnelOverview | null>(null);
   const [tasks, setTasks] = useState<ManagerTask[]>([]);
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (target.startsWith("task-")) document.getElementById(target)?.scrollIntoView({ block: "center" });
+  }, [tasks]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +154,8 @@ export default function TasksPage() {
             {tasks.map((task) => (
               <div
                 key={task.id}
-                className="rounded-md border border-border bg-surface-muted px-2.5 py-1.5"
+                id={`task-${task.id}`}
+                className="scroll-mt-24 rounded-md border border-border bg-surface-muted px-2.5 py-1.5 target:ring-2 target:ring-brand-500"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">

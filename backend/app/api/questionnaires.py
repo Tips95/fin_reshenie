@@ -17,6 +17,7 @@ from app.schemas.questionnaire import (
     PoolManagerStat,
     DeskLeadCreate,
     DeskMove,
+    FollowupResult,
     DeskLeadUpdate,
     PoolLeadAccept,
     PoolLeadCreate,
@@ -59,6 +60,9 @@ from app.services.questionnaires import (
     list_pool_leads,
     pool_manager_stats,
     list_questionnaires,
+    list_desk_followups,
+    desk_history,
+    record_followup_result,
     log_questionnaire_call,
     mark_questionnaire_unqualified,
     mark_showed,
@@ -169,6 +173,33 @@ def get_lead_managers(
     db: Session = Depends(get_db),
 ) -> list[QuestionnaireManagerOption]:
     return list_lead_managers(db, current_user)
+
+
+@router.get("/desk-history")
+def get_desk_history(
+    month: str = Query(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$"),
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    return desk_history(db, current_user, month)
+
+
+@router.post("/{questionnaire_id}/followup-result", status_code=204)
+def post_followup_result(
+    questionnaire_id: UUID,
+    payload: FollowupResult,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> None:
+    record_followup_result(db, current_user, questionnaire_id, payload)
+
+
+@router.get("/followups", response_model=list[QuestionnaireBrief])
+def get_desk_followups(
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> list[QuestionnaireBrief]:
+    return [to_questionnaire_brief(row, pool_list=True) for row in list_desk_followups(db, current_user)]
 
 
 @router.get("/visit-counts")

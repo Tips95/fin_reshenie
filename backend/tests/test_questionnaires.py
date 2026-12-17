@@ -45,6 +45,7 @@ from app.services.questionnaires import (
     mark_showed,
     rebook_visit,
     request_call_center_followup,
+    list_desk_followups,
     cancel_call_center_followup,
     move_questionnaire_stage,
     STAGE_UNQUALIFY_REASON,
@@ -353,6 +354,16 @@ class TestQuestionnaireVisibility:
             get_organization_questionnaire(db, questionnaire_id=old.id, user=operator)
         assert denied.value.status_code == 404
         assert get_organization_questionnaire(db, questionnaire_id=fresh.id, user=operator).id == fresh.id
+
+        request_call_center_followup(db, manager, old.id)
+        assert [row.id for row in list_desk_followups(db, operator)] == [old.id]
+        assert get_organization_questionnaire(db, questionnaire_id=old.id, user=operator).id == old.id
+        assert old.id in {row.id for row in list_questionnaires(db, operator)}
+        cancel_call_center_followup(db, manager, old.id)
+        assert not list_desk_followups(db, operator)
+        with pytest.raises(HTTPException) as revoked:
+            get_organization_questionnaire(db, questionnaire_id=old.id, user=operator)
+        assert revoked.value.status_code == 404
 
     def test_manager_cannot_open_other_manager_questionnaire(self, db):
         first = _org_user(db, email="first@test.local")
@@ -1147,6 +1158,14 @@ class TestLeadPipeline:
         )
         assert note is not None
         assert note.questionnaire_id == item.id
+        assert note.link == f"/questionnaires?followup={item.id}"
+        from app.services.notifications import list_notifications
+        from app.api.questionnaires import get_desk_followups
+
+        note.link = f"/questionnaires/{item.id}"
+        db.commit()
+        assert list_notifications(db, operator).items[0].link == f"/questionnaires?followup={item.id}"
+        assert get_desk_followups(current_user=operator, db=db)[0].id == item.id
         with pytest.raises(HTTPException) as denied:
             request_call_center_followup(db, operator, item.id)
         assert denied.value.status_code == 403
@@ -1198,6 +1217,7 @@ class TestLeadPipeline:
         )
         assert item.lead_status == LeadStatus.CONVERTED
         item = request_call_center_followup(db, manager, item.id)
+        assert item.id in {row.id for row in list_desk_followups(db, operator)}
         assert item.lead_status == LeadStatus.CONVERTED
         assert item.followup_requested_at is not None
         assert item.brought_by_id is None

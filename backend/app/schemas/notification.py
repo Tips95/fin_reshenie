@@ -34,6 +34,7 @@ class NotificationList(BaseModel):
 class NotificationUnreadCount(BaseModel):
     count: int
     today_count: int = 0
+    latest: NotificationResponse | None = None
 
 
 class NotificationReadRequest(BaseModel):

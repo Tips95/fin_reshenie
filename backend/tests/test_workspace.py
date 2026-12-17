@@ -134,6 +134,71 @@ def test_personal_promises(office):
     assert o.http.get("today").json() == []
 
 
+def test_reminders_are_personal_and_do_not_repeat(office):
+    from app.services.notifications import list_notifications, mark_read
+    from app.services.work_reminders import sync_work_reminders
+    from app.models.enums import TaskStatus
+    from app.api.notifications import get_unread_count
+
+    o = office
+    manager = o.user
+    today = local_today()
+    task = ManagerTask(organization_id=o.org.id, client_id=o.mine.id, task_type=TaskType.MANUAL,
+                       title="Встреча", assigned_manager_id=manager.id, due_date=today)
+    lead = ClientQuestionnaire(organization=o.org, full_name="Звонок", assigned_manager_id=manager.id,
+                               next_call_at=today, next_call_time="00:00")
+    o.db.add_all([task, lead])
+    o.db.commit()
+
+    def unread(person):
+        sync_work_reminders(o.db, person)
+        return [row for row in list_notifications(o.db, person).items if not row.read_at]
+
+    assert {row.kind for row in unread(manager)} == {"work_task", "due_call"}
+    assert len(unread(manager)) == 2
+    preview = get_unread_count(current_user=manager, db=o.db, preview=True)
+    assert preview.count == 2
+    assert preview.latest.kind in {"work_task", "due_call"}
+    assert not unread(o.other_manager)
+    mark_read(o.db, manager, None)
+    assert not unread(manager)
+    lead.next_call_at = today - timedelta(days=1)
+    lead.followup_requested_at = datetime.now(timezone.utc)
+    o.db.commit()
+    operator = o.users[UserRole.OPERATOR]
+    assert not unread(manager)
+    assert unread(operator)[0].link == f"/questionnaires?followup={lead.id}"
+    lead.next_call_at = today + timedelta(days=1)
+    task.status = TaskStatus.DONE
+    o.db.commit()
+    assert not unread(operator)
+    lead.next_call_at = None
+    lead.appointment_at = today - timedelta(days=1)
+    o.db.commit()
+    assert [row.kind for row in unread(operator)] == ["missed_visit"]
+    lead.showed_at = datetime.now(timezone.utc)
+    o.db.commit()
+    assert not unread(operator)
+
+
+def test_document_and_civil_reminders(office):
+    from app.services.notifications import list_notifications
+    from app.services.work_reminders import sync_work_reminders
+
+    o = office
+    staff = o.users[UserRole.CALL_CENTER]
+    executor = o.users[UserRole.EXECUTOR]
+    o.mine.folder_status = "problem"
+    o.mine.folder_note = "Справка"
+    case = CivilCase(organization_id=o.org.id, assigned_executor_id=executor.id, full_name="Клиент",
+                     subject="Дело", appeal_date=local_today())
+    o.db.add(case)
+    o.db.commit()
+    for person, link in ((staff, f"/clients/{o.mine.id}"), (executor, f"/civil-cases/{case.id}")):
+        sync_work_reminders(o.db, person)
+        assert [row.link for row in list_notifications(o.db, person).items] == [link]
+
+
 def test_personal_work_and_executor_visibility(office):
     o = office
     for client, manager in ((o.mine, o.user), (o.mine, o.other_manager), (o.archived, o.user), (o.hidden, o.user)):
