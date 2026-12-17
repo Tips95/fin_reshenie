@@ -16,6 +16,7 @@ from app.main import app
 from app.models import Base, Client, InstallmentPlan, Payment, PaymentSchedule
 from app.core.time import local_today
 from app.models.enums import EngagementStage
+from app.models.user import User
 from app.services import agent_ranking
 from app.services.agent_balance import plan_even_split
 from app.services.agents import AGENT_TERMS_VERSION
@@ -199,6 +200,22 @@ class TestRegistration:
     def test_only_owner_can_rebalance(self, api, office):
         manager = _auth(api, "manager@co.ru", "secret123")
         assert api.post(f"{API}/agents/rebalance", headers=manager).status_code == 403
+
+    def test_owner_can_transfer_agent_to_staff_without_new_login(self, api, office, session_factory):
+        agent_id, previous = _approved_agent(api, office)
+        path = f"{API}/users/{agent_id}"
+        payload = {"role": "manager"}
+        assert api.patch(path, headers=previous, json=payload).status_code == 403
+        response = api.patch(path, headers=office["owner"], json=payload)
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == agent_id
+        assert api.get(f"{API}/auth/me", headers=previous).status_code == 401
+        current = _auth(api, AGENT_PHONE, "secret123")
+        me = api.get(f"{API}/auth/me", headers=current).json()
+        assert me["id"] == agent_id and me["role"] == "manager"
+        assert api.get(f"{API}/agents", headers=office["owner"]).json() == []
+        with session_factory() as db:
+            assert db.get(User, uuid.UUID(agent_id)).curator_id is None
 
     def test_only_marked_staff_can_be_curator(self, api, office):
         agent_id, _ = _approved_agent(api, office)

@@ -169,6 +169,9 @@ def update_user(
 
     if "role" in updates:
         _assert_team_role(updates["role"])
+        if user.role == UserRole.AGENT:
+            # Keep the same account and historical lead/commission references.
+            updates["curator_id"] = None
     if "role" in updates or "is_agent_curator" in updates:
         _assert_curator_role(
             updates.get("role", user.role),

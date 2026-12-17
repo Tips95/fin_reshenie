@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -26,10 +26,10 @@ import type { CallCenterPayouts, LeadManagerOption, Questionnaire, Questionnaire
 type TabId = "board" | "dozhim" | "mine" | "missed" | "visit" | "history" | "pay";
 
 const lanes = [
-  ["late", "Просрочено", "border-rose-500"],
-  ["new", "К звонку", "border-amber-400"],
-  ["working", "В работе", "border-sky-500"],
-  ["visit", "Записаны", "border-emerald-500"],
+  ["late", "Просрочено", "bg-rose-100 text-rose-900"],
+  ["new", "К звонку", "bg-amber-100 text-amber-900"],
+  ["working", "В работе", "bg-sky-100 text-sky-900"],
+  ["visit", "Записаны", "bg-emerald-100 text-emerald-900"],
 ] as const;
 
 const moscowDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" });
@@ -545,11 +545,11 @@ export function CallDeskBoard({
         ) : (tab === "dozhim" ? !followups.data && !followups.error : loading) ? (
           <LoadingState text="Загрузка очереди..." />
         ) : (tab === "dozhim" ? followups.error && !followups.data : error && !counts[tab]) ? null : tab === "board" ? (
-          <div className="grid min-w-0 grid-cols-[repeat(4,minmax(245px,1fr))] gap-3 overflow-x-auto pb-3">
-            {lanes.map(([key, label, border]) => {
+          <ScrollableFunnel dragging={Boolean(drag)}>
+            {lanes.map(([key, label, color]) => {
               const target = key === "visit" || key === "working" ? key : null;
               return (
-                <section key={key} className={`min-h-48 rounded-xl border-t-4 p-2 ${border} ${hover === key ? "bg-brand-100" : "bg-surface-muted"}`}
+                <section key={key} className={`flex h-[clamp(280px,48dvh,480px)] min-w-0 flex-col overflow-hidden rounded-xl border ${hover === key ? "border-brand-500 bg-brand-100" : "border-border bg-surface-muted"}`}
                   onDragOver={event => {
                     if (!drag || !target) return;
                     event.preventDefault();
@@ -565,15 +565,18 @@ export function CallDeskBoard({
                     setDrag(null);
                     setHover(null);
                   }}>
-                  <h3 className="flex justify-between px-1 pb-3 pt-1 text-sm font-semibold">{label}<span>{board[key].length}</span></h3>
-                  <ul className="space-y-2">{board[key].map(card)}</ul>
-                  {!board[key].length && <p className="rounded-lg border border-dashed border-border p-3 text-center text-xs text-muted">
+                  <h3 className={`flex shrink-0 items-center justify-between px-3 py-2 text-sm font-semibold ${color}`}>
+                    {label}<span className="rounded-full bg-white/75 px-2 text-xs leading-5 tabular-nums">{board[key].length}</span>
+                  </h3>
+                  {board[key].length ? <ul aria-label={label} tabIndex={0}
+                    className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-y-contain p-2 [scrollbar-width:thin]">{board[key].map(card)}</ul>
+                  : <p className="m-2 rounded-lg border border-dashed border-border p-3 text-center text-xs text-muted">
                     {target ? "Перетащите карточку сюда" : "Нет заявок"}
                   </p>}
                 </section>
               );
             })}
-          </div>
+          </ScrollableFunnel>
         ) : activeRows.length === 0 ? (
           <EmptyState>
             {search.trim().length >= 2
@@ -587,10 +590,66 @@ export function CallDeskBoard({
                     : "Нет записей на сегодня и завтра, которые нужно подтвердить."}
           </EmptyState>
         ) : (
-          <ul className="grid gap-3 lg:grid-cols-2">
+          <ul aria-label={activeTab.label} tabIndex={0} className="grid max-h-[58dvh] items-start gap-3 overflow-y-auto overscroll-y-contain p-1 lg:grid-cols-2">
             {activeRows.map(card)}
           </ul>
         )}
+      </div>
+    </div>
+  );
+}
+
+function ScrollableFunnel({ children, dragging }: { children: ReactNode; dragging: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+
+  useEffect(() => {
+    const board = ref.current!;
+    const update = () => {
+      const left = board.scrollLeft > 1;
+      const right = board.scrollLeft + board.clientWidth < board.scrollWidth - 1;
+      setEdges(old => old.left === left && old.right === right ? old : { left, right });
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(board);
+    board.addEventListener("scroll", update);
+    update();
+    return () => {
+      observer.disconnect();
+      board.removeEventListener("scroll", update);
+    };
+  }, []);
+
+  function step(direction: number) {
+    const board = ref.current!;
+    const width = board.children[1].getBoundingClientRect().left - board.children[0].getBoundingClientRect().left;
+    board.scrollBy({ left: direction * width, behavior: "smooth" });
+  }
+
+  return (
+    <div className="min-w-0">
+      {(edges.left || edges.right) && (
+        <div className="mb-2 flex justify-end gap-2">
+          {[-1, 1].map(direction => (
+            <button key={direction} type="button" onClick={() => step(direction)}
+              disabled={direction < 0 ? !edges.left : !edges.right}
+              aria-label={direction < 0 ? "Предыдущая колонка" : "Следующая колонка"}
+              className="rounded-lg border border-border bg-surface px-4 py-1 text-lg text-brand-700 hover:bg-brand-100 disabled:opacity-40">
+              {direction < 0 ? "←" : "→"}
+            </button>
+          ))}
+        </div>
+      )}
+      <div ref={ref} role="region" aria-label="Воронка клиентов" tabIndex={0}
+        className="grid w-full grid-cols-[repeat(4,minmax(245px,1fr))] gap-3 overflow-x-auto pb-3"
+        onDragOver={event => {
+          if (!dragging) return;
+          const board = event.currentTarget;
+          const { left, right } = board.getBoundingClientRect();
+          if (event.clientX < left + 44) board.scrollLeft -= 24;
+          else if (event.clientX > right - 44) board.scrollLeft += 24;
+        }}>
+        {children}
       </div>
     </div>
   );
@@ -622,6 +681,8 @@ function WorkCard({
   const showConfirm = needsConfirm(item, today, tomorrow);
   const missed = isMissed(item, today);
   const officeToday = isOfficeToday(item, today);
+  const compact = Boolean(onDrag);
+  const summary = (item.followup_requested_at && item.contact_comment) || item.appointment_note || item.notes;
 
   let statusLabel = item.followup_requested_at ? (item.contact_outcome ? "В работе" : "Новый дожим")
     : item.assigned_manager_name ? "У менеджера" : "В работе";
@@ -657,17 +718,18 @@ function WorkCard({
       }}
       onDragEnd={() => onDrag?.(null)}
       onDoubleClick={event => { if (!(event.target as Element).closest("a,button")) onOpen(); }}
-      className={`min-w-0 break-words rounded-xl border border-border bg-surface p-3 shadow-soft ${onDrag && !waitingForManager(item) ? "cursor-grab active:cursor-grabbing" : ""}`}>
+      className={`min-w-0 break-words border border-border bg-surface shadow-soft ${compact ? "rounded-lg p-2.5 hover:border-brand-300" : "rounded-xl p-3"} ${onDrag && !waitingForManager(item) ? "cursor-grab active:cursor-grabbing" : ""}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <button
             type="button"
-            className="text-left text-base font-semibold text-foreground hover:text-brand-700"
+            title={titleOf(item)}
+            className={`text-left font-semibold text-foreground hover:text-brand-700 ${compact ? "line-clamp-2 text-sm" : "text-base"}`}
             onClick={onOpen}
           >
             {titleOf(item)}
           </button>
-          <p className="mt-0.5 text-sm tabular-nums text-muted">
+          <p className={`mt-0.5 tabular-nums text-muted ${compact ? "text-xs" : "text-sm"}`}>
             {tel ? (
               <a href={tel} className="text-brand-700 hover:text-brand-600">
                 {formatPhoneDisplay(item.phone)}
@@ -681,7 +743,9 @@ function WorkCard({
         <span className={`rounded-md px-2 py-1 text-[11px] font-semibold ${statusClass}`}>{statusLabel}</span>
       </div>
 
-      {item.notes ? (
+      {compact ? (
+        summary && <p title={summary} className="mt-1.5 line-clamp-2 text-xs leading-4 text-muted">{summary}</p>
+      ) : <>{item.notes ? (
         <p className="mt-3 rounded-lg bg-surface-muted/70 px-3 py-2 text-sm leading-snug text-foreground">
           {item.notes}
         </p>
@@ -691,16 +755,16 @@ function WorkCard({
 
       {item.appointment_note ? (
         <p className="mt-2 text-xs text-muted">К визиту: {item.appointment_note}</p>
-      ) : null}
+      ) : null}</>}
 
       {appointmentDay && item.next_call_at && <p className="mt-2 text-sm font-medium">
         Перезвонить {formatDate(item.next_call_at)} {item.next_call_time}
       </p>}
-      {item.followup_requested_at && item.contact_comment && (
+      {!compact && item.followup_requested_at && item.contact_comment && (
         <p className="mt-2 break-words text-sm text-brand-800">Последний звонок · {item.contact_comment}</p>
       )}
-      <div className="mt-3 flex flex-wrap gap-2">
-        {tel ? (
+      <div className={compact ? "mt-1.5 flex flex-wrap gap-1" : "mt-3 flex flex-wrap gap-2"}>
+        {!compact && tel ? (
           <Button
             type="button"
             size="sm"
@@ -725,9 +789,9 @@ function WorkCard({
             {appointmentDay ? "Новая дата" : "Записать"}
           </Button>
         </>}
-        <Button type="button" size="sm" variant="secondary" onClick={onOpen}>
+        {!compact && <Button type="button" size="sm" variant="secondary" onClick={onOpen}>
           Открыть карточку
-        </Button>
+        </Button>}
       </div>
     </li>
   );

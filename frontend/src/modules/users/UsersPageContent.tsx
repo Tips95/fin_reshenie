@@ -22,7 +22,7 @@ import {
 } from "@/components/ui";
 import { ApiRequestError, usersApi } from "@/lib/api-client";
 import { formatDate, statusLabel } from "@/lib/format";
-import { PHONE_PREFIX, formatPhoneDisplay } from "@/lib/phone";
+import { PHONE_PREFIX, formatPhoneDisplay, phoneToWhatsAppDigits } from "@/lib/phone";
 import {
   collectErrors,
   filterPersonName,
@@ -186,6 +186,8 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [transfer, setTransfer] = useState<User | null>(null);
+  const [transferred, setTransferred] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [editErrors, setEditErrors] = useState<Record<string, string>>({});
@@ -215,8 +217,29 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
     }
   }, [currentUser?.role]);
 
+  async function transferToStaff(person: User) {
+    setSavingId(person.id);
+    setError(null);
+    try {
+      const updated = await usersApi.update(person.id, { role: "manager" });
+      loadSeq.current += 1;
+      setLoading(false);
+      setUsers(rows => [updated, ...rows.filter(row => row.id !== person.id)]);
+      setTransferred(updated.full_name);
+      setForm(emptyForm);
+      setFormErrors({});
+      setShowForm(false);
+      setTransfer(null);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Не удалось перевести сотрудника");
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
+    if (matchingAgents.length) return;
     setError(null);
     const errors = collectErrors({
       full_name: validateFullName(form.full_name),
@@ -374,6 +397,17 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
 
   const staffUsers = users.filter((item) => item.role !== "agent");
   const agentUsers = users.filter((item) => item.role === "agent");
+  const phone = phoneToWhatsAppDigits(form.phone);
+  const email = form.email.trim().toLowerCase();
+  const matchingAgents = form.role === "manager" ? agentUsers.filter(item =>
+    (phone && item.phone && phoneToWhatsAppDigits(item.phone) === phone) ||
+    (email && item.email?.trim().toLowerCase() === email)
+  ) : [];
+  function confirmTransfer(person: User) {
+    setError(null);
+    setTransferred("");
+    setTransfer(person);
+  }
   const activeCount = staffUsers.filter((item) => item.is_active).length;
 
   return (
@@ -394,7 +428,24 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
         <StatCard label="Деактивированных" value={staffUsers.length - activeCount} />
       </div>
 
-      {error && (
+      {transfer && (
+        <Modal open title="Перевести в штат?" onClose={() => !savingId && setTransfer(null)}>
+          <div className="space-y-3 text-sm">
+            <p className="font-semibold">{transfer.full_name} · {[transfer.phone, transfer.email].filter(Boolean).join(" · ")}</p>
+            <p>Роль изменится на «Менеджер». Сохранятся прежние логин, пароль и история. Для входа в офисный кабинет нужно будет авторизоваться заново.</p>
+            <p>{!transfer.is_active ? "Аккаунт останется отключённым. Активировать его можно в списке команды."
+              : transfer.in_lead_rotation === false ? "Раздача лидов отключена." : "Менеджер будет участвовать в раздаче лидов."}</p>
+            {showForm && <p className="text-muted">Данные из формы нового сотрудника будут сброшены.</p>}
+            {error && <p className="alert-danger">{error}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="secondary" disabled={!!savingId} onClick={() => setTransfer(null)}>Отмена</Button>
+              <Button disabled={!!savingId} onClick={() => void transferToStaff(transfer)}>Перевести в штат</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {transferred && <p role="status" className="rounded-lg bg-brand-50 p-3 text-sm text-brand-800">{transferred} теперь в списке команды с ролью «Менеджер».</p>}
+      {!transfer && error && (
         <p className="alert-danger">
           {error}
         </p>
@@ -472,9 +523,16 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
               checked={form.is_agent_curator}
               onChange={(is_agent_curator) => setForm({ ...form, is_agent_curator })}
             />
-            <Button type="submit" className="md:col-span-2">
+            {matchingAgents.length ? (
+              <div className="space-y-2 rounded-lg bg-brand-50 p-3 text-sm md:col-span-2">
+                {matchingAgents.length === 1 ? <>
+                  <p>Этот логин уже использует удалённый менеджер <strong>{matchingAgents[0].full_name}</strong>. Можно сохранить аккаунт и изменить роль.</p>
+                  <Button type="button" onClick={() => confirmTransfer(matchingAgents[0])}>Перевести в штат</Button>
+                </> : "Телефон и почта принадлежат разным удалённым менеджерам. Проверьте данные."}
+              </div>
+            ) : <Button type="submit" className="md:col-span-2">
               Создать сотрудника
-            </Button>
+            </Button>}
           </form>
         </Card>
       )}
@@ -722,6 +780,7 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                   <th>Email</th>
                   <th>Телефон</th>
                   <th>Статус</th>
+                  <th>Действия</th>
                 </tr>
               </thead>
               <tbody>
@@ -741,6 +800,9 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                         {item.is_active ? "Работает" : "Отключён"}
                       </Badge>
                       {item.is_active && <div className="mt-2"><RecoveryButton id={item.id} name={item.full_name} /></div>}
+                    </td>
+                    <td data-label="Действия">
+                      <Button type="button" size="sm" disabled={!!savingId} onClick={() => confirmTransfer(item)}>Перевести в штат</Button>
                     </td>
                   </tr>
                 ))}
