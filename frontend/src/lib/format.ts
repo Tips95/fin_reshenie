@@ -78,15 +78,7 @@ export function isLeadCallbackDue(item: {
   return item.next_call_at.slice(0, 10) <= todayIsoDate();
 }
 
-export function isLeadAppointmentDue(item: {
-  lead_status: string;
-  appointment_at: string | null;
-  showed_at?: string | null;
-}, today = todayIsoDate()): boolean {
-  if (!item.appointment_at || item.showed_at) return false;
-  if (item.lead_status === "converted" || item.lead_status === "unqualified") return false;
-  return item.appointment_at.slice(0, 10) === today;
-}
+export { isLeadAppointmentDue } from "./lead-appointments";
 
 export function addDaysIsoDate(deltaDays: number, from = todayIsoDate()): string {
   const [year, month, day] = from.split("-").map(Number);

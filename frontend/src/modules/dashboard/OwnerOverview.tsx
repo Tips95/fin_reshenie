@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
+import { useLeadQuery } from "@/modules/questionnaires/useLeadPool";
 
 import { LineIcon, type IconName } from "@/components/LineIcon";
 import { apiFetch } from "@/lib/api-client";
@@ -168,7 +169,7 @@ function Today({ data, tasks }: { data: Overview; tasks: boolean }) {
       <section className="min-w-0 rounded-xl border border-border bg-surface px-4 py-3 shadow-soft sm:px-5">
         <div className="flex items-center justify-between gap-2 pb-3 pt-1">
           <h2 className="text-lg font-bold">Приёмы сегодня · {data.visits.length}</h2>
-          <Link href="/questionnaires?view=desk" className="link-brand text-xs">Колл-центр</Link>
+          <Link href="/questionnaires?view=desk&tab=today" className="link-brand text-xs">Ожидаем · {data.visits.filter(row => !row.arrived).length}</Link>
         </div>
         {!data.visits.length && <p className="border-t border-border py-5 text-sm text-muted">На сегодня записей нет</p>}
         {data.visits.slice(0, expanded ? undefined : 3).map(visit => (
@@ -205,19 +206,11 @@ function Today({ data, tasks }: { data: Overview; tasks: boolean }) {
 }
 
 export function OwnerOverview({ summary, tasks }: { summary: DashboardSummary; tasks: boolean }) {
-  const [data, setData] = useState<Overview | null>(null);
-  const [error, setError] = useState(false);
-  const [retry, setRetry] = useState(0);
   const month = summary.period_month;
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(false);
-    setData(null);
-    apiFetch<Overview>(`/dashboard/overview?month=${encodeURIComponent(month)}`, { signal: controller.signal })
-      .then(row => { if (!controller.signal.aborted) setData(row); })
-      .catch(() => { if (!controller.signal.aborted) setError(true); });
-    return () => controller.abort();
-  }, [month, retry]);
+  const load = useCallback(() => apiFetch<Overview>(
+    `/dashboard/overview?month=${encodeURIComponent(month)}`,
+  ), [month]);
+  const { data, error, refresh } = useLeadQuery(load, 60000);
   const view = data?.month === month ? data : null;
   return (
     <div className="space-y-4">
@@ -234,7 +227,7 @@ export function OwnerOverview({ summary, tasks }: { summary: DashboardSummary; t
       </div>
       {error ? (
         <p className="alert-danger">Не удалось загрузить график и события.{" "}
-          <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>Повторить</button>
+          <button type="button" className="underline" onClick={refresh}>Повторить</button>
         </p>
       ) : view ? (
         <>

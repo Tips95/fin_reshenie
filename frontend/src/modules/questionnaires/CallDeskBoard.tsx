@@ -7,13 +7,15 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Button, EmptyState, FormField, Input, LoadingState, Modal, PageHeader, PhoneInput, Toast } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { addDaysIsoDate, formatDate, formatMoney, todayIsoDate } from "@/lib/format";
+import { appointmentQueues, isLeadAppointmentDue } from "@/lib/lead-appointments";
+import { useMoscowToday } from "@/lib/useMoscowToday";
 import { PHONE_PREFIX, formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
 import { validateFullName, validatePhone } from "@/lib/validation";
 import { canAssignLeads } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { PoolEffectiveness } from "@/modules/questionnaires/PoolEffectiveness";
 import { LeadPoolQueue } from "./LeadPoolQueue";
-import { LeadRefreshError, notifyLeadChange, useLeadQuery } from "./useLeadPool";
+import { LeadRefreshError, notifyLeadChange, useLeadQuery, useQuestionnaireList } from "./useLeadPool";
 import { DeskMoveDialog, type DeskStage } from "./DeskMoveDialog";
 import { WorkToday } from "../workspace/WorkToday";
 import { CallHistoryTimeline } from "./CallHistoryTimeline";
@@ -23,7 +25,7 @@ import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/L
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
 import type { CallCenterPayouts, LeadManagerOption, Questionnaire, QuestionnaireBrief } from "@/lib/types";
 
-type TabId = "board" | "dozhim" | "mine" | "missed" | "visit" | "history" | "pay";
+type TabId = "board" | "dozhim" | "mine" | "missed" | "today" | "visit" | "history" | "pay";
 
 const lanes = [
   ["late", "Просрочено", "bg-rose-100 text-rose-900"],
@@ -60,6 +62,11 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
     hint: "Перетащите карточку в «В работе» для звонка или в «Записаны» для визита. Просрочка определяется автоматически.",
   },
   {
+    id: "today",
+    label: "Приём сегодня",
+    hint: "Все ожидаемые сегодня клиенты по времени приёма (МСК), включая тех, кто ещё не подтвердил визит.",
+  },
+  {
     id: "mine",
     label: "Мои лиды",
     hint: "Кого вы завели сами и передали менеджеру — остаются у вас, пока человек не пришёл",
@@ -71,8 +78,8 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   },
   {
     id: "visit",
-    label: "Визиты",
-    hint: "Подтвердите «иду» или проверьте, кто сегодня в офисе",
+    label: "Все записи",
+    hint: "Сегодняшние и будущие приёмы по времени встречи (МСК)",
   },
   { id: "history", label: "История", hint: "Звонки по клиентам за выбранный месяц. Нажмите на строку, чтобы открыть карточку." },
   {
@@ -116,12 +123,7 @@ function needsConfirm(item: QuestionnaireBrief, today: string, tomorrow: string)
 }
 
 function isOfficeToday(item: QuestionnaireBrief, today: string): boolean {
-  return (
-    dayOf(item.appointment_at) === today &&
-    Boolean(item.appointment_confirmed_at) &&
-    !item.showed_at &&
-    isOpenLead(item)
-  );
+  return isLeadAppointmentDue(item, today) && Boolean(item.appointment_confirmed_at);
 }
 
 function isMine(item: QuestionnaireBrief, userId: string | undefined, mode: "operator" | "owner"): boolean {
@@ -149,19 +151,15 @@ export function CallDeskBoard({
 }) {
   const router = useRouter();
   const { user } = useAuth();
-  const [items, setItems] = useState<QuestionnaireBrief[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<TabId>("dozhim");
+  const params = useSearchParams();
+  const [tab, setTab] = useState<TabId>(mode === "owner" && params.get("tab") === "today" ? "today" : "dozhim");
   const [resultItem, setResultItem] = useState<QuestionnaireBrief | null>(null);
-  const funnel = tab === "board" || tab === "mine" || tab === "missed" || tab === "visit";
+  const today = useMoscowToday();
+  const funnel = tab === "today" || tab === "board" || tab === "mine" || tab === "missed" || tab === "visit";
   const visits = useLeadQuery(questionnairesApi.visitCounts, 30000);
   const followups = useLeadQuery(questionnairesApi.followups, 10000);
   const refreshFollowups = followups.refresh;
-  const params = useSearchParams();
   const followupId = params.get("followup");
   const leadId = params.get("lead");
   const poolId = params.get("pool");
@@ -170,17 +168,16 @@ export function CallDeskBoard({
   const [hover, setHover] = useState<DeskStage | null>(null);
   const [clock, setClock] = useState(() => new Date());
   useEffect(() => {
-    const refresh = () => setRetry(n => n + 1);
     const timer = window.setInterval(() => setClock(new Date()), 30000);
-    window.addEventListener("pool-leads-changed", refresh);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("pool-leads-changed", refresh);
     };
   }, []);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const payments = useLeadQuery(questionnairesApi.payouts, 120000);
   const payouts = payments.data;
+  const list = useQuestionnaireList(funnel && !intakeOpen, search);
+  const { items, loading, error, refresh } = list;
   const [openId, setOpenId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" | "info" } | null>(
     null,
@@ -202,37 +199,13 @@ export function CallDeskBoard({
 
   function mergeItem(next: Questionnaire) {
     refreshFollowups();
-    setItems((rows) => rows.map((row) => (row.id === next.id ? { ...row, ...next } : row)));
+    list.patch((rows) => rows.map((row) => (row.id === next.id ? { ...row, ...next } : row)));
   }
 
   useEffect(() => {
-    if (intakeOpen || !funnel) return;
-    let alive = true;
-    const handle = window.setTimeout(() => {
-      void (async () => {
-        setLoading(true);
-        try {
-          const next = await questionnairesApi.list({
-            search: search.trim().length >= 2 ? search.trim() : undefined,
-          });
-          if (!alive) return;
-          setItems(next);
-          setError(null);
-          setUpdatedAt(new Date().toISOString());
-        } catch (err) {
-          if (alive) setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить очередь");
-        } finally {
-          if (alive) setLoading(false);
-        }
-      })();
-    }, search.trim().length >= 2 ? 250 : 0);
-    return () => {
-      alive = false;
-      window.clearTimeout(handle);
-    };
-  }, [search, reloadToken, retry, funnel, intakeOpen]);
+    if (reloadToken) refresh();
+  }, [reloadToken, refresh]);
 
-  const today = moscowDay.format(clock);
   const time = moscowTime.format(clock);
   const tomorrow = addDaysIsoDate(1, today);
 
@@ -242,26 +215,29 @@ export function CallDeskBoard({
       term.length < 2 || item.full_name.toLowerCase().includes(term) || item.phone.includes(term));
     const mine = sortByCreated(items.filter((item) => isMine(item, user?.id, mode)));
     const missed = sortByCreated(items.filter((item) => isMissed(item, today)));
-    const confirm = sortByCreated(items.filter((item) => needsConfirm(item, today, tomorrow)));
-    const officeToday = sortByCreated(items.filter((item) => isOfficeToday(item, today)));
-    const visit = sortByCreated([
-      ...confirm,
-      ...officeToday.filter((item) => !confirm.some((row) => row.id === item.id)),
-    ]);
-    return { dozhim, mine, missed, visit, confirm, officeToday };
-  }, [items, followups.data, search, today, tomorrow, user?.id, mode]);
+    const appointments = appointmentQueues(items, today);
+    return { dozhim, mine, missed, visit: appointments.upcoming, today: appointments.today };
+  }, [items, followups.data, search, today, user?.id, mode]);
 
   const board = useMemo(() => {
-    const rows = new Map([...queues.mine, ...queues.missed, ...queues.visit].map(item => [item.id, item]));
-    for (const item of items) {
-      if (item.appointment_at && !item.showed_at && isOpenLead(item)) rows.set(item.id, item);
-    }
+    const rows = new Map([...queues.mine, ...queues.missed].map(item => [item.id, item]));
     for (const item of queues.dozhim) {
-      if (isOpenLead(item)) rows.set(item.id, item);
+      if (isOpenLead(item) && !item.showed_at) rows.set(item.id, item);
     }
-    const result: Record<typeof lanes[number][0], QuestionnaireBrief[]> = { late: [], new: [], working: [], visit: [] };
+    // A follow-up snapshot can predate a booking, cancellation or recorded arrival.
+    for (const item of items) {
+      if (item.showed_at || !isOpenLead(item)) {
+        if (!isMissed(item, today)) rows.delete(item.id);
+      } else if (item.appointment_at || rows.has(item.id)) {
+        rows.set(item.id, item);
+      }
+    }
+    const result: Record<typeof lanes[number][0], QuestionnaireBrief[]> = {
+      late: [], new: [], working: [], visit: queues.visit,
+    };
     for (const item of sortByCreated(Array.from(rows.values()))) {
-      if (!item.client_id) result[laneOf(item, today, time)].push(item);
+      const lane = laneOf(item, today, time);
+      if (lane !== "visit" && !item.client_id) result[lane].push(item);
     }
     return result;
   }, [queues, items, today, time]);
@@ -271,21 +247,13 @@ export function CallDeskBoard({
     dozhim: queues.dozhim.length,
     mine: queues.mine.length,
     missed: queues.missed.length,
+    today: queues.today.length,
     visit: queues.visit.length,
     history: 0,
     pay: payouts?.items.length ?? 0,
   };
 
-  const activeRows =
-    tab === "dozhim"
-      ? queues.dozhim
-      : tab === "mine"
-        ? queues.mine
-        : tab === "missed"
-          ? queues.missed
-          : tab === "visit"
-            ? queues.visit
-            : [];
+  const activeRows = tab === "board" || tab === "history" || tab === "pay" ? [] : queues[tab];
 
   async function confirmComing(item: QuestionnaireBrief) {
     if (busyId) return;
@@ -368,7 +336,7 @@ export function CallDeskBoard({
       <LeadRefreshError query={visits} />
       {mode === "operator" && !intakeOpen && <details className="rounded-xl border border-border bg-surface px-3 py-2">
         <summary className="cursor-pointer text-sm font-medium">Ближайшие дела и просрочки</summary>
-        <WorkToday key={retry} />
+        <WorkToday />
       </details>}
       {move && <DeskMoveDialog item={move.item} initial={move.stage} onClose={() => setMove(null)} />}
 
@@ -511,15 +479,15 @@ export function CallDeskBoard({
         </div>
 
         {funnel && <div className="flex flex-wrap gap-2">
-          {TABS.filter(row => ["board", "mine", "missed", "visit"].includes(row.id)).map(row =>
-            <button type="button" key={row.id} aria-pressed={tab === row.id} onClick={() => setTab(row.id)}
+          {TABS.filter(row => ["board", "today", "mine", "missed", "visit"].includes(row.id)).map(row =>
+            <button type="button" key={row.id} aria-pressed={tab === row.id} onClick={() => { setTab(row.id); refresh(); }}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium ${tab === row.id ? "bg-brand-100 text-brand-800" : "bg-surface-muted text-muted"}`}>
               {row.id === "board" ? "Все" : row.id === "mine" && mode === "owner" ? "У оператора" : row.label} · {counts[row.id]}
             </button>)}
         </div>}
         <p className="text-sm text-muted">{mode === "owner" && tab === "mine" ? "Активные заявки из раздачи и лиды в работе у оператора" : activeTab.hint}</p>
 
-        {funnel && <LeadRefreshError query={{ error, updatedAt, refresh: () => setRetry((value) => value + 1) }} />}
+        {funnel && <LeadRefreshError query={list} />}
         {(tab === "dozhim" || tab === "board") && <LeadRefreshError query={followups} />}
 
         {openId ? (
@@ -587,7 +555,7 @@ export function CallDeskBoard({
                   ? "Пока нет ваших клиентов. Когда заведёте номер сами и передадите менеджеру — он останется здесь."
                   : tab === "missed"
                     ? "Неявок нет — хорошо."
-                    : "Нет записей на сегодня и завтра, которые нужно подтвердить."}
+                    : tab === "today" ? "На сегодня нет ожидаемых клиентов." : "Нет предстоящих приёмов."}
           </EmptyState>
         ) : (
           <ul aria-label={activeTab.label} tabIndex={0} className="grid max-h-[58dvh] items-start gap-3 overflow-y-auto overscroll-y-contain p-1 lg:grid-cols-2">
@@ -691,7 +659,7 @@ function WorkCard({
     statusLabel = item.lead_status === "unqualified" ? "Вторая неявка" : "Не пришёл";
     statusClass = "bg-status-danger-bg text-status-danger-text";
   } else if (officeToday) {
-    statusLabel = "Подтвердил визит";
+    statusLabel = "Сегодня · подтверждено";
     statusClass = "bg-[#f1fbe5] text-[#4d8a00]";
   } else if (showConfirm) {
     statusLabel = appointmentDay === today ? "Приём сегодня — подтвердить" : "Приём завтра — подтвердить";
@@ -709,16 +677,16 @@ function WorkCard({
   }
 
   return (
-    <li draggable={Boolean(onDrag && !waitingForManager(item))}
+    <li draggable={Boolean(onDrag && !item.client_id && !waitingForManager(item))}
       onDragStart={event => {
-        if (!onDrag || waitingForManager(item)) return event.preventDefault();
+        if (!onDrag || item.client_id || waitingForManager(item)) return event.preventDefault();
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("text/plain", item.id);
         onDrag(item);
       }}
       onDragEnd={() => onDrag?.(null)}
       onDoubleClick={event => { if (!(event.target as Element).closest("a,button")) onOpen(); }}
-      className={`min-w-0 break-words border border-border bg-surface shadow-soft ${compact ? "rounded-lg p-2.5 hover:border-brand-300" : "rounded-xl p-3"} ${onDrag && !waitingForManager(item) ? "cursor-grab active:cursor-grabbing" : ""}`}>
+      className={`min-w-0 break-words border border-border bg-surface shadow-soft ${compact ? "rounded-lg p-2.5 hover:border-brand-300" : "rounded-xl p-3"} ${onDrag && !item.client_id && !waitingForManager(item) ? "cursor-grab active:cursor-grabbing" : ""}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <button

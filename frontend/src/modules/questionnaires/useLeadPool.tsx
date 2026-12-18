@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
@@ -93,7 +93,7 @@ function useQuery<T>(store: QueryStore<T>, enabled: boolean) {
     enabled ? store.snapshot : store.initial,
     store.initial,
   );
-  return { ...state, refresh: store.refresh };
+  return { ...state, refresh: store.refresh, patch: store.patch };
 }
 
 export function useLeadQuery<T>(load: () => Promise<T>, interval = 0, enabled = true) {
@@ -101,6 +101,34 @@ export function useLeadQuery<T>(load: () => Promise<T>, interval = 0, enabled = 
   const key = user ? `${user.organization_id}:${user.id}:${user.role}` : "";
   const store = useMemo(() => createQuery(load, key ? interval : 0), [load, interval, key]);
   return useQuery(store, enabled && Boolean(key));
+}
+
+const emptyLeads: QuestionnaireBrief[] = [];
+
+export function useQuestionnaireList(enabled: boolean, search: string, createdOn = "", createdBy = "", manager = "") {
+  const term = search.trim().length >= 2 ? search.trim() : "";
+  const [query, setQuery] = useState(term);
+  useEffect(() => {
+    if (!term) {
+      setQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setQuery(term), 250);
+    return () => window.clearTimeout(timer);
+  }, [term]);
+
+  const load = useCallback(() => questionnairesApi.list({
+    search: query || undefined,
+    created_on: createdOn || undefined,
+    created_by_id: createdOn && createdBy ? createdBy : undefined,
+    manager_id: !createdOn && manager ? manager : undefined,
+  }), [query, createdOn, createdBy, manager]);
+  const result = useLeadQuery(load, 60000, enabled);
+  return {
+    ...result,
+    items: result.data ?? emptyLeads,
+    loading: !result.data && !result.error,
+  };
 }
 
 export function useLeadPool(enabled = true) {

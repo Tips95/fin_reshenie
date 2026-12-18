@@ -2,6 +2,7 @@
 
 import { useMoscowToday } from "@/lib/useMoscowToday";
 
+import { useQuestionnaireList } from "@/modules/questionnaires/useLeadPool";
 import { OfficeAppointment } from "@/modules/questionnaires/OfficeAppointment";
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -91,10 +92,8 @@ function QuestionnairesPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const today = useMoscowToday();
-  const [items, setItems] = useState<QuestionnaireBrief[]>([]);
   const [managers, setManagers] = useState<LeadManagerOption[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [listPage, setListPage] = useState(1);
@@ -112,6 +111,7 @@ function QuestionnairesPageContent() {
   async function handoff(id: string) {
     const current = items.find((item) => item.id === id);
     const active = Boolean(current?.followup_requested_at);
+    setError(null);
     setHandoffId(id);
     try {
       const next = active
@@ -134,6 +134,9 @@ function QuestionnairesPageContent() {
   const createdOn = searchParams.get("created_on") || "";
   const createdBy = searchParams.get("created_by") || "";
   const assignedManager = searchParams.get("manager_id") || "";
+  const list = useQuestionnaireList(canEdit, search, createdOn, createdBy, assignedManager);
+  const { items, loading, patch: setItems } = list;
+  const error = actionError || list.error;
   // При просмотре «за день» менеджер = кто завёл; иначе — закреплённый.
   const managerFilter = createdOn ? createdBy : assignedManager;
 
@@ -206,30 +209,6 @@ function QuestionnairesPageContent() {
       }
     })();
   }, [canAssign]);
-
-  useEffect(() => {
-    if (!canEdit) return;
-    const handle = window.setTimeout(() => {
-      void (async () => {
-        setLoading(true);
-        try {
-          const data = await questionnairesApi.list({
-            search: search.trim().length >= 2 ? search.trim() : undefined,
-            created_on: createdOn || undefined,
-            created_by_id: createdOn && createdBy ? createdBy : undefined,
-            manager_id: !createdOn && assignedManager ? assignedManager : undefined,
-          });
-          setItems(data);
-          setError(null);
-        } catch (err) {
-          setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить лиды");
-        } finally {
-          setLoading(false);
-        }
-      })();
-    }, search.trim().length >= 2 ? 250 : 0);
-    return () => window.clearTimeout(handle);
-  }, [canEdit, search, createdOn, createdBy, assignedManager]);
 
   const counts = useMemo(() => {
     const next: Record<StatusFilter, number> = {
@@ -346,6 +325,7 @@ function QuestionnairesPageContent() {
               key={filter.value}
               type="button"
               onClick={() => {
+                if (filter.value === "appointment") list.refresh();
                 setStatusFilter(filter.value);
                 setListPage(1);
               }}

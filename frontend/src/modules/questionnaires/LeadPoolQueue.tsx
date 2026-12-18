@@ -5,7 +5,9 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, Input, LoadingState, Modal } from "@/components/ui";
-import { formatDate, formatDateTime, leadStatusLabel, todayIsoDate } from "@/lib/format";
+import { formatDate, formatDateTime, leadStatusLabel } from "@/lib/format";
+import { hasOpenAppointment, isLeadAppointmentDue } from "@/lib/lead-appointments";
+import { useMoscowToday } from "@/lib/useMoscowToday";
 import { formatAcceptDelay, formatRemaining, remainingMs } from "@/lib/lead-clock";
 import { canOpenClientCards, canUseCivilCases } from "@/lib/organization-features";
 import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
@@ -142,7 +144,7 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
     return () => cancelAnimationFrame(frame);
   }, [target, found]);
   const now = Date.now();
-  const today = todayIsoDate();
+  const today = useMoscowToday();
   const text = search.trim().toLocaleLowerCase("ru");
   const digits = text.replace(/\D/g, "");
   const matches = (query.data ?? []).filter((lead) => {
@@ -258,6 +260,11 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
                     </td>
                     <td className="max-lg:col-start-2 max-lg:row-start-2 max-lg:text-right">
                       {archived ? resultLabel(lead) : leadStatusLabel(lead.lead_status)}
+                      {!archived && hasOpenAppointment(lead) && lead.appointment_at && (
+                        <span className="block font-medium text-brand-700">
+                          Приём {isLeadAppointmentDue(lead, today) ? "сегодня" : formatDate(lead.appointment_at)} {lead.appointment_time}
+                        </span>
+                      )}
                       {!archived && lead.next_call_at ? (
                         <span className={`block font-medium ${overdue ? "text-danger" : ""}`}>
                           {formatDate(lead.next_call_at)} {lead.next_call_time ? `${lead.next_call_time} МСК` : ""}
