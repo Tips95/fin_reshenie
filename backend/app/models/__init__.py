@@ -30,6 +30,7 @@ from app.models.payment_schedule import PaymentSchedule
 from app.models.pricing_tier import PricingTier
 from app.models.user import User
 from app.models.installment_plan import InstallmentPlan
+from app.models.lead_distribution import LeadDistribution
 from app.models.whatsapp_reminder_log import WhatsappReminderLog
 from app.models.workspace import ClientContractNumber, WorkspaceDraft
 
@@ -53,6 +54,7 @@ __all__ = [
     "CourtDepositTracking",
     "DocumentCollection",
     "InstallmentPlan",
+    "LeadDistribution",
     "ManagerTask",
     "Notification",
     "ExpensePayment",

@@ -6,7 +6,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, engine
-from app.models import Base
+from app.models import Base, LeadDistribution
 import app.models  # noqa: F401
 from app.models.client import Client
 from app.models.client_mandatory_payment import ClientMandatoryPayment
@@ -102,7 +102,11 @@ def ensure_schema_updates() -> None:
     """Добавляет новые колонки в существующую локальную SQLite без полного сброса."""
     inspector = inspect(engine)
     if engine.dialect.name == "sqlite":
-        _add_missing_columns("client_questionnaires", [("appointment_time", "VARCHAR(5)"), ("appointment_kind", "VARCHAR(16)")])
+        LeadDistribution.__table__.create(engine, checkfirst=True)
+        _add_missing_columns("client_questionnaires", [("appointment_time", "VARCHAR(5)"), ("appointment_kind", "VARCHAR(16)"),
+            ("desk_owner_id", "CHAR(32) REFERENCES users(id) ON DELETE SET NULL"),
+            ("appointment_booked_by_id", "CHAR(32) REFERENCES users(id) ON DELETE SET NULL"),
+            ("no_answer_streak", "INTEGER")])
         _add_missing_columns("civil_cases", [("appointment_at", "DATE"), ("appointment_time", "VARCHAR(5)"), ("appointment_note", "TEXT")])
         _add_missing_columns("push_deliveries", [("appointment_notification_id", "CHAR(32)")])
     if inspector.has_table("payments"):

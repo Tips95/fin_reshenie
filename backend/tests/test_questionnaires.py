@@ -19,11 +19,14 @@ from app.models.enums import (
 )
 from app.schemas.questionnaire import (
     DeskLeadCreate,
+    DeskLeadClaim,
+    PoolLeadCreate,
     DeskLeadUpdate,
     QuestionnaireAppointmentRequest,
     QuestionnaireAssignRequest,
     QuestionnaireCallCreate,
     QuestionnaireCreate,
+    QuestionnaireUpdate,
     QuestionnaireCreateClientRequest,
     QuestionnaireUnqualifyRequest,
     VisitRebookRequest,
@@ -36,6 +39,8 @@ from app.services.questionnaires import (
     confirm_visit,
     create_client_from_questionnaire,
     create_desk_lead,
+    create_pool_lead,
+    claim_desk_lead,
     create_questionnaire,
     daily_lead_stats,
     get_organization_questionnaire,
@@ -54,6 +59,7 @@ from app.services.questionnaires import (
     set_questionnaire_appointment,
     to_questionnaire_response,
     update_desk_lead,
+    update_questionnaire,
 )
 
 
@@ -364,6 +370,43 @@ class TestQuestionnaireVisibility:
         with pytest.raises(HTTPException) as revoked:
             get_organization_questionnaire(db, questionnaire_id=old.id, user=operator)
         assert revoked.value.status_code == 404
+
+    def test_operator_claims_only_matched_repeat_inquiry_without_changing_sales(self, db):
+        manager = _org_user(db)
+        operator = _org_user(db, role=UserRole.OPERATOR, email="op@test.local", organization=manager.organization)
+        other = _org_user(db, role=UserRole.OPERATOR, email="other@test.local", organization=manager.organization)
+        foreign = _org_user(db, role=UserRole.OPERATOR, email="foreign@test.local")
+        day = local_today() + timedelta(days=1)
+        item = create_questionnaire(db, manager, _minimal_payload(notes="Первая запись", appointment_at=day))
+        start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
+        item.created_at = start - timedelta(days=5)
+        db.commit()
+        assert not list_questionnaires(db, operator)
+        phone = "+79280000000"
+        with pytest.raises(HTTPException) as duplicate:
+            create_pool_lead(db, operator, PoolLeadCreate(phone=phone, full_name="Иванов Иван", note="Повторно"))
+        assert duplicate.value.status_code == 409
+        assert duplicate.value.detail["desk_claim_id"] == str(item.id)
+        assert "questionnaire_id" not in duplicate.value.detail
+        for person, number in [(operator, "+79281112233"), (foreign, phone), (manager, phone)]:
+            with pytest.raises(HTTPException) as rejected:
+                claim_desk_lead(db, person, item.id, DeskLeadClaim(phone=number))
+            assert rejected.value.status_code in (403, 404)
+        saved = claim_desk_lead(db, operator, item.id, DeskLeadClaim(phone=phone, comment="Повторно"))
+        assert saved.assigned_manager_id == manager.id and saved.created_by_id == manager.id
+        assert saved.desk_owner_id == operator.id and saved.notes == "Первая запись"
+        assert saved.appointment_at == day and saved.followup_requested_at is None
+        assert saved.followup_by_id is None and saved.brought_by_id is None
+        assert saved.comments[0].body == "Повторно" and saved.comments[0].author_id == operator.id
+        assert [row.id for row in list_questionnaires(db, operator)] == [item.id]
+        assert not list_questionnaires(db, other)
+        with pytest.raises(HTTPException) as taken:
+            claim_desk_lead(db, other, item.id, DeskLeadClaim(phone=phone))
+        assert taken.value.status_code == 409
+        edited = update_desk_lead(db, operator, saved.id, DeskLeadUpdate(
+            full_name="Иванов Иван", phone=phone, situation="Уточнение"))
+        assert edited.notes == "Уточнение" and edited.assigned_manager_id == manager.id
+        assert len(list_questionnaires(db, manager)) == 1
 
     def test_manager_cannot_open_other_manager_questionnaire(self, db):
         first = _org_user(db, email="first@test.local")
@@ -892,7 +935,8 @@ class TestLeadPipeline:
             ),
         )
         assert today_appointment_count(db, operator) == 1
-        assert today_appointment_count(db, manager) == 0
+        # Даже старые записи без времени видны менеджеру до подтверждения.
+        assert today_appointment_count(db, manager) == 1
         desk = list_notifications(db, operator)
         assert len(desk.today_appointments) == 1
         assert desk.today_appointments[0].full_name == "Сидорова Анна"
@@ -1025,8 +1069,9 @@ class TestLeadPipeline:
         assert marked.client_id is None
         assert marked.lead_status != LeadStatus.CONVERTED
 
-    def test_show_after_confirm_splits_manager_fee(self, db):
+    def test_direct_and_confirmed_bookings_credit_only_actual_visits(self, db):
         from app.models.client import MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
+        from app.services.questionnaires import call_center_payouts
         from app.services.manager_first_commissions import (
             get_manager_first_commissions_overview,
             office_manager_commission,
@@ -1051,9 +1096,13 @@ class TestLeadPipeline:
                 manager_id=manager.id,
             ),
         )
+        assert plain.appointment_confirmed_at is None
+        assert call_center_payouts(db, operator).total_amount == 0
         plain = mark_showed(db, manager, plain.id)
         assert plain.showed_at is not None
-        assert plain.brought_by_id is None
+        assert plain.brought_by_id == operator.id
+        mark_showed(db, manager, plain.id)
+        assert call_center_payouts(db, operator).total_amount == 500
 
         item = create_desk_lead(
             db,
@@ -1089,13 +1138,12 @@ class TestLeadPipeline:
         assert amounts[0] == MANAGER_COMMISSION_FOR_CALL_CENTER_CLIENT
         assert overview.managers[0].clients[0].call_center_fee == Decimal("1000.00")
         assert amounts[0] == 9000
-        from app.services.questionnaires import call_center_payouts
         from app.services.payroll import _commissions
 
-        assert call_center_payouts(db, operator).total_amount == 1500
+        assert call_center_payouts(db, operator).total_amount == 2000
         lines = _commissions(db, operator.organization_id, local_today().strftime("%Y-%m"),
                              {operator.id: operator.full_name, manager.id: manager.full_name})
-        assert {line.employee_id: line.accrued for line in lines} == {manager.id: 9000, operator.id: 1500}
+        assert {line.employee_id: line.accrued for line in lines} == {manager.id: 9000, operator.id: 2000}
 
     def test_owner_confirm_keeps_call_center_credit(self, db):
         operator = _org_user(db, role=UserRole.OPERATOR, email="own-op@test.local", full_name="Оператор")
@@ -1320,6 +1368,80 @@ class TestLeadPipeline:
         closed = next(row for row in rows if row.id == item.id)
         assert closed.lead_status == LeadStatus.UNQUALIFIED
         assert closed.unqualified_reason == "Вторая неявка"
+
+    def test_only_consecutive_unanswered_calls_close_and_reopen_starts_over(self, db):
+        manager = _org_user(db)
+        item = create_questionnaire(db, manager, _minimal_payload())
+
+        def call(outcome):
+            return log_questionnaire_call(db, manager, item.id, QuestionnaireCallCreate(outcome=outcome))
+
+        for _ in range(3):
+            call("answered")
+        for _ in range(3):
+            assert call("no_answer").lead_status == LeadStatus.NO_ANSWER
+        assert call("answered").no_answer_streak == 0
+        for _ in range(3):
+            assert call("no_answer").lead_status == LeadStatus.NO_ANSWER
+        item.no_answer_streak = None  # существующая анкета после миграции
+        db.commit()
+        assert call("no_answer").lead_status == LeadStatus.UNQUALIFIED
+        assert item.call_attempts == 11
+        reopen_questionnaire(db, manager, item.id)
+        assert call("no_answer").lead_status == LeadStatus.NO_ANSWER
+        assert item.no_answer_streak == 1 and item.call_attempts == 12
+
+    def test_answered_call_can_be_due(self, db):
+        user = _org_user(db)
+        item = create_questionnaire(db, user, _minimal_payload())
+        log_questionnaire_call(db, user, item.id, QuestionnaireCallCreate(
+            outcome="answered", next_call_at=local_today(), next_call_time="14:30"))
+        assert item.lead_status == LeadStatus.IN_PROGRESS
+        assert list_questionnaires(db, user, due_only=True) == [item]
+        item.next_call_at = local_today() + timedelta(days=1)
+        db.commit()
+        assert not list_questionnaires(db, user, due_only=True)
+        item.next_call_at = local_today()
+        item.lead_status = LeadStatus.CONVERTED
+        db.commit()
+        assert not list_questionnaires(db, user, due_only=True)
+
+    def test_phone_change_cannot_duplicate_another_questionnaire(self, db):
+        manager = _org_user(db)
+        create_questionnaire(db, manager, _minimal_payload())
+        item = create_questionnaire(db, manager, _minimal_payload(phone="+79280000002"))
+        with pytest.raises(HTTPException) as exc:
+            update_questionnaire(db, manager, item.id, QuestionnaireUpdate(phone="8 (928) 000-00-00"))
+        assert exc.value.status_code == 409
+        assert item.phone == "+79280000002" and item.full_name == "Иванов Иван"
+        update_questionnaire(db, manager, item.id, QuestionnaireUpdate(phone="+7 (928) 000-00-02"))
+        update_questionnaire(db, manager, item.id, QuestionnaireUpdate(phone="+79280000003"))
+        assert item.phone == "+79280000003"
+
+    def test_new_questionnaire_requires_time_and_edits_preserve_booking(self, db):
+        from app.api.questionnaires import post_questionnaire
+
+        manager = _org_user(db)
+        day = local_today() + timedelta(days=1)
+        with pytest.raises(HTTPException) as exc:
+            post_questionnaire(_minimal_payload(appointment_at=day), manager, db)
+        assert exc.value.status_code == 422
+        item = post_questionnaire(_minimal_payload(appointment_at=day, appointment_time="15:10",
+                                  appointment_kind="civil", appointment_note="Документы"), manager, db)
+        saved = update_questionnaire(db, manager, item.id, QuestionnaireUpdate(phone=item.phone, notes="Обновлено"))
+        assert saved.appointment_at == day and saved.appointment_time == "15:10"
+        assert saved.appointment_kind == "civil" and saved.appointment_note == "Документы"
+
+    def test_cancelled_desk_booking_does_not_credit_walk_in(self, db):
+        manager = _org_user(db)
+        operator = _org_user(db, role=UserRole.OPERATOR, organization=manager.organization, email="op@test.local")
+        item = create_desk_lead(db, operator, DeskLeadCreate(
+            phone="+79280000005", situation="Вопрос", disposition="booked",
+            appointment_at=local_today(), manager_id=manager.id,
+        ))
+        set_questionnaire_appointment(db, manager, item.id, QuestionnaireAppointmentRequest())
+        assert item.appointment_booked_by_id is None
+        assert mark_showed(db, manager, item.id).brought_by_id is None
 
     def test_fourth_no_answer_closes_lead(self, db):
         operator = _org_user(db, role=UserRole.OPERATOR, email="na-op@test.local", full_name="Оператор")

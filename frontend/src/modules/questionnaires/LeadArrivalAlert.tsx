@@ -44,7 +44,8 @@ export function LeadArrivalAlert() {
 
   const pool = useLeadPool(watches);
   const pending = (pool.data ?? []).filter(
-    (row) => row.pool_intake && row.assigned_manager_id === user?.id && !row.pool_accepted_at,
+    (row) => row.pool_intake && row.assigned_manager_id === user?.id &&
+      !row.pool_accepted_at && !row.appointment_at && !row.showed_at,
   );
 
   useEffect(() => {

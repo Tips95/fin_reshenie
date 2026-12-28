@@ -1,4 +1,4 @@
-import { PHONE_PREFIX, ensurePhonePrefix } from "@/lib/phone";
+import { PHONE_PREFIX } from "@/lib/phone";
 import { applyPassportInput, formatPassport, isPassportComplete, PASSPORT_PLACEHOLDER } from "@/lib/passport";
 
 const FULL_NAME_RE = /^[\u0401\u0451\u0410-\u044fa-zA-Z\s\-']+$/;
@@ -89,8 +89,8 @@ export function validateLogin(value: string): string | null {
   if (trimmed.includes("@")) {
     return validateEmail(trimmed, true);
   }
-  if (/^[\d+\s()-]+$/.test(trimmed) || trimmed.startsWith("+")) {
-    return validatePhone(ensurePhonePrefix(trimmed));
+  if (/^\+?[\d\s()-]+$/.test(trimmed)) {
+    return validatePhone(normalizeLoginValue(trimmed));
   }
   return "Введите email или номер телефона (+7...)";
 }
@@ -98,10 +98,10 @@ export function validateLogin(value: string): string | null {
 /** Приводит введённый логин к виду, который ждёт бэкенд: email как есть, телефон в +7XXXXXXXXXX. */
 export function normalizeLoginValue(value: string): string {
   const trimmed = value.trim();
-  if (trimmed.includes("@") || !/^[\d+\s()-]+$/.test(trimmed) || trimmed.startsWith("+")) {
-    return trimmed;
-  }
-  return `${PHONE_PREFIX}${trimmed.replace(/\D/g, "").replace(/^7/, "").slice(0, 10)}`;
+  if (!/^\+?[\d\s()-]+$/.test(trimmed)) return trimmed;
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length === 10 && !trimmed.startsWith("+")) return `${PHONE_PREFIX}${digits}`;
+  return `+${digits.replace(/^8(?=\d{10}$)/, "7")}`;
 }
 
 export function validatePassport(value: string): string | null {

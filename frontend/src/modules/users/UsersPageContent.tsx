@@ -33,8 +33,9 @@ import {
   validatePhoneOptional,
 } from "@/lib/validation";
 import { AGENT_CURATOR_ROLES } from "@/lib/organization-features";
-import type { LeadSchedule, User, UserRole } from "@/lib/types";
+import type { LeadDistribution, LeadSchedule, User, UserRole } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { LeadDistributionDialog } from "./LeadDistributionDialog";
 
 const emptyForm = {
   full_name: "",
@@ -180,6 +181,9 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
   const { user: currentUser, refreshUser } = useAuth();
   const router = useRouter();
   const [users, setUsers] = useState<User[]>([]);
+  const [distribution, setDistribution] = useState<LeadDistribution | null>(null);
+  const [showDistribution, setShowDistribution] = useState(false);
+  const [openingDistribution, setOpeningDistribution] = useState(false);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState(emptyForm);
   const [showForm, setShowForm] = useState(false);
@@ -203,9 +207,10 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
     const seq = ++loadSeq.current;
     setLoading(true);
     try {
-      const items = await usersApi.list();
+      const [items, rules] = await Promise.all([usersApi.list(), usersApi.distribution().catch(() => null)]);
       if (seq !== loadSeq.current) return;
       setUsers(items);
+      setDistribution(rules);
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -216,6 +221,19 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
       void loadUsers();
     }
   }, [currentUser?.role]);
+
+  async function openDistribution() {
+    setOpeningDistribution(true);
+    setError(null);
+    try {
+      setDistribution(await usersApi.distribution());
+      setShowDistribution(true);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Не удалось загрузить распределение лидов");
+    } finally {
+      setOpeningDistribution(false);
+    }
+  }
 
   async function transferToStaff(person: User) {
     setSavingId(person.id);
@@ -416,9 +434,15 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
         title="Команда"
         subtitle="Команда организации, роли и доступ к системе"
         action={
-          <Button onClick={() => setShowForm((value) => !value)}>
-            {showForm ? "Скрыть форму" : "Добавить сотрудника"}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={loading || openingDistribution || !!savingId}
+              onClick={() => void openDistribution()}>
+              {openingDistribution ? "Загрузка…" : "Распределение лидов"}
+            </Button>
+            <Button onClick={() => setShowForm((value) => !value)}>
+              {showForm ? "Скрыть форму" : "Добавить сотрудника"}
+            </Button>
+          </div>
         }
       />
 
@@ -428,13 +452,19 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
         <StatCard label="Деактивированных" value={staffUsers.length - activeCount} />
       </div>
 
+      {showDistribution && distribution && (
+        <LeadDistributionDialog data={distribution} onClose={() => setShowDistribution(false)}
+          onSave={rules => { setDistribution(rules); setShowDistribution(false); }} />
+      )}
       {transfer && (
         <Modal open title="Перевести в штат?" onClose={() => !savingId && setTransfer(null)}>
           <div className="space-y-3 text-sm">
             <p className="font-semibold">{transfer.full_name} · {[transfer.phone, transfer.email].filter(Boolean).join(" · ")}</p>
             <p>Роль изменится на «Менеджер». Сохранятся прежние логин, пароль и история. Для входа в офисный кабинет нужно будет авторизоваться заново.</p>
             <p>{!transfer.is_active ? "Аккаунт останется отключённым. Активировать его можно в списке команды."
-              : transfer.in_lead_rotation === false ? "Раздача лидов отключена." : "Менеджер будет участвовать в раздаче лидов."}</p>
+              : transfer.in_lead_rotation === false ? "Раздача лидов отключена."
+              : distribution?.shares ? "У нового менеджера доля 0%. После перевода настройте её в «Распределении лидов»."
+              : "Менеджер будет участвовать в раздаче лидов."}</p>
             {showForm && <p className="text-muted">Данные из формы нового сотрудника будут сброшены.</p>}
             {error && <p className="alert-danger">{error}</p>}
             <div className="flex flex-wrap justify-end gap-2">
@@ -707,6 +737,12 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                               }`}
                             >
                               {item.in_lead_rotation === false ? "Не в раздаче" : "В раздаче"}
+                            </button>
+                          )}
+                          {item.is_active && distribution?.shares && (item.role === "manager" || item.role === "head_manager") && (
+                            <button type="button" className="link-brand text-xs font-semibold"
+                              disabled={openingDistribution || !!savingId} onClick={() => void openDistribution()}>
+                              Доля {distribution.shares[item.id] ?? 0}%
                             </button>
                           )}
                           {(item.role === "manager" || item.role === "head_manager") && (

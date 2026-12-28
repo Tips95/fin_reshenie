@@ -115,7 +115,8 @@ export default function QuestionnaireDetailPage() {
     if (!form) return;
     setSaving(true);
     try {
-      const updated = await questionnairesApi.update(params.id, formToPayload(form));
+      // Запись меняется отдельно в окне приёма. Черновик анкеты не должен её перезаписать.
+      const updated = await questionnairesApi.update(params.id, formToPayload(form, false));
       const nextForm = questionnaireToForm(updated);
       setItem(updated);
       setForm(nextForm);
@@ -241,6 +242,7 @@ export default function QuestionnaireDetailPage() {
     setMarkingShowed(true);
     try {
       setItem(await questionnairesApi.markShowed(item.id));
+      if (item.pool_intake) notifyLeadChange();
       setToast({
         message: "Явка отмечена. Договор можно создать позже.",
         tone: "success",

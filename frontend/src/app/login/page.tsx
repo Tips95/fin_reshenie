@@ -75,7 +75,8 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {recovery !== null ? <ResetPasswordForm initial={recovery} key={recovery} back={done => {
+        {recovery !== null ? <ResetPasswordForm initial={recovery} key={recovery}
+          login={loginValue} onLoginChange={setLoginValue} back={done => {
           setRecovery(null);
           setPassword("");
           setError(null);
@@ -89,6 +90,7 @@ export default function LoginPage() {
             </label>
             <Input
               value={loginValue}
+              autoComplete="username"
               onChange={(e) => setLoginValue(e.target.value)}
               placeholder="email@company.ru"
               required
@@ -100,6 +102,7 @@ export default function LoginPage() {
             </label>
             <Input
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
@@ -110,7 +113,7 @@ export default function LoginPage() {
             {submitting ? "Вход..." : "Войти"}
           </Button>
           <button type="button" className="w-full text-center text-sm font-medium text-brand-700 hover:underline"
-            disabled={submitting} onClick={() => setRecovery("")}>Забыли пароль?</button>
+            disabled={submitting} onClick={() => { setPassword(""); setRecovery(""); }}>Забыли пароль?</button>
         </form>)}
 
         {agentSignupOpen && recovery === null ? (

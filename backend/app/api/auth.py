@@ -1,4 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from collections import deque
+from functools import lru_cache
+from threading import Lock
+from time import monotonic
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_active_user
@@ -9,6 +14,8 @@ from app.schemas.agent import AgentRegisterRequest, AgentSignupInfo
 from app.schemas.auth import (
     LoginRequest,
     PasswordReset,
+    PasswordResetChannel,
+    PasswordResetRequest,
     RefreshRequest,
     RegisterRequest,
     TokenResponse,
@@ -16,7 +23,8 @@ from app.schemas.auth import (
 )
 from app.schemas.organization import organization_features
 from app.services.accounts import register_organization
-from app.services.password_recovery import reset_password
+from app.services.password_recovery import request_recovery, reset_password
+from app.services.recovery_delivery import channel_for
 from app.services.agents import (
     find_signup_organization,
     inactive_agent_login_message,
@@ -30,6 +38,22 @@ from app.services.auth import (
 )
 
 router = APIRouter()
+_recovery_lock = Lock()
+
+
+@lru_cache(maxsize=2048)
+def _recovery_times(host: str) -> deque[float]:
+    return deque(maxlen=30)
+
+
+def _limit_recovery(request: Request) -> None:
+    # Ограничиваем и запросы с неизвестными логинами до обращения к базе.
+    with _recovery_lock:
+        recent = _recovery_times(request.client.host if request.client else "unknown")
+        now = monotonic()
+        if len(recent) == recent.maxlen and now - recent[0] < 60:
+            raise HTTPException(429, "Слишком много попыток. Попробуйте через минуту.")
+        recent.append(now)
 
 
 def _user_response(user: User) -> UserResponse:
@@ -48,7 +72,18 @@ def _user_response(user: User) -> UserResponse:
     )
 
 
-@router.post("/reset-password", status_code=204)
+@router.post("/request-password-reset", status_code=202, dependencies=[Depends(_limit_recovery)])
+def post_request_password_reset(
+    payload: PasswordResetRequest, tasks: BackgroundTasks,
+) -> PasswordResetChannel:
+    channel = channel_for(payload.login)
+    if not channel:
+        raise HTTPException(503, "Отправка кодов не настроена. Можно ввести код от руководителя.")
+    tasks.add_task(request_recovery, payload.login, channel)
+    return channel
+
+
+@router.post("/reset-password", status_code=204, dependencies=[Depends(_limit_recovery)])
 def post_reset_password(payload: PasswordReset, db: Session = Depends(get_db)) -> None:
     reset_password(db, payload)
 

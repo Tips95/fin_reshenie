@@ -11,13 +11,14 @@ from app.core.database import get_db
 from app.core.security import get_password_hash
 from app.models.enums import AuditAction, UserRole
 from app.models.user import User
-from app.schemas.user import UserCreate, UserResponse, UserUpdate
+from app.schemas.user import LeadDistributionResponse, LeadDistributionUpdate, UserCreate, UserResponse, UserUpdate
 from app.services.access import get_organization_user
 from app.services.accounts import assert_contacts_available
 from app.services.agents import CURATOR_ROLES
 from app.services.password_recovery import issue_recovery
 from app.services.audit import log_audit
 from app.services.client_duplicates import phones_equivalent
+from app.services.lead_distribution import get_distribution, save_distribution
 
 router = APIRouter()
 
@@ -59,6 +60,23 @@ def list_users(
         .order_by(User.created_at.desc())
     )
     return list(db.scalars(stmt))
+
+
+@router.get("/lead-distribution")
+def read_lead_distribution(
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> LeadDistributionResponse:
+    return get_distribution(db, current_user)
+
+
+@router.put("/lead-distribution")
+def update_lead_distribution(
+    payload: LeadDistributionUpdate,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> LeadDistributionResponse:
+    return save_distribution(db, current_user, payload)
 
 
 def _get_live_user(db: Session, user_id: UUID, current_user: User) -> User:

@@ -75,6 +75,7 @@ export function LeadPanel({
     setBusy(true);
     try {
       onUpdated(await action());
+      if (item.pool_intake) notifyLeadChange();
       setRebookOpen(false);
     } catch (error) {
       onError(error instanceof ApiRequestError ? error.message : "Не удалось сохранить явку");

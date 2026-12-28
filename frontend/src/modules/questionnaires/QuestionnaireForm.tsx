@@ -3,7 +3,7 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, FormField, Input, PhoneInput } from "@/components/ui";
+import { Button, FormField, Input, PhoneInput, Select } from "@/components/ui";
 import { apiFetch, ApiRequestError } from "@/lib/api-client";
 import { filterDecimalInput, filterPersonName, hasErrors } from "@/lib/validation";
 import { addDaysIsoDate, formatDateTime, todayIsoDate } from "@/lib/format";
@@ -202,7 +202,7 @@ export function QuestionnaireForm({
     const next = { ...value, ...partial };
     onChange(next);
     if (hasErrors(errors)) {
-      setErrors(validateQuestionnaireForm(next));
+      setErrors(validateQuestionnaireForm(next, showAppointmentInContacts));
     }
   }
 
@@ -251,7 +251,7 @@ export function QuestionnaireForm({
       className="space-y-4 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
-        const nextErrors = validateQuestionnaireForm(value);
+        const nextErrors = validateQuestionnaireForm(value, showAppointmentInContacts);
         setErrors(nextErrors);
         if (hasErrors(nextErrors)) {
           scrollToFirstError(nextErrors);
@@ -318,13 +318,15 @@ export function QuestionnaireForm({
 
         {showAppointmentInContacts ? (
           <div className="mt-4 grid gap-x-4 gap-y-3 border-t border-border pt-4 sm:grid-cols-[180px_1fr]">
-            <FormField label="Запись на приём">
+            <FormField label="Дата приёма">
               <Input
                 className={fieldClass}
                 type="date"
                 min={todayIsoDate()}
                 value={value.appointment_at ?? ""}
-                onChange={(event) => patch({ appointment_at: event.target.value || null })}
+                onChange={(event) => patch(event.target.value
+                  ? { appointment_at: event.target.value }
+                  : { appointment_at: null, appointment_time: null, appointment_kind: null, appointment_note: "" })}
               />
             </FormField>
             <div className="space-y-2">
@@ -349,12 +351,31 @@ export function QuestionnaireForm({
                   <button
                     type="button"
                     className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-muted hover:text-status-danger-text"
-                    onClick={() => patch({ appointment_at: null, appointment_note: "" })}
+                    onClick={() => patch({ appointment_at: null, appointment_time: null, appointment_kind: null, appointment_note: "" })}
                   >
                     Сбросить
                   </button>
                 ) : null}
               </div>
+              {value.appointment_at && (
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div data-field="appointment_time">
+                    <FormField label="Время приёма (МСК)" required error={errors.appointment_time}>
+                      <Input type="time" value={value.appointment_time || ""}
+                        onChange={event => patch({ appointment_time: event.target.value || null })} />
+                    </FormField>
+                  </div>
+                  <FormField label="Направление">
+                    <Select value={value.appointment_kind || ""} onChange={event =>
+                      patch({ appointment_kind: (event.target.value || null) as QuestionnaireFormValue["appointment_kind"] })}>
+                      <option value="">Не указано</option>
+                      <option value="bankruptcy">Банкротство</option>
+                      <option value="civil">Гражданское дело</option>
+                    </Select>
+                  </FormField>
+                  <p className="text-xs text-muted md:col-span-2">Менеджер получит напоминание за час до встречи.</p>
+                </div>
+              )}
               <Input
                 className={fieldClass}
                 value={value.appointment_note ?? ""}

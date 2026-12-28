@@ -145,6 +145,8 @@ export function emptyQuestionnaireForm(
     was_divorced: null,
     notes: "",
     appointment_at: null,
+    appointment_time: null,
+    appointment_kind: null,
     appointment_note: "",
     installment_mode: "auto",
     installment_schedule: [],
@@ -199,6 +201,8 @@ export function questionnaireToForm(item: Questionnaire): QuestionnaireFormValue
     weapon_details: item.weapon_details ?? "",
     notes: item.notes ?? "",
     appointment_at: item.appointment_at,
+    appointment_time: item.appointment_time,
+    appointment_kind: item.appointment_kind,
     appointment_note: item.appointment_note ?? "",
     installment_mode: (item.installment_mode === "manual" ? "manual" : "auto") as InstallmentMode,
     installment_schedule: normalizeInstallmentSchedule(item.installment_schedule),
@@ -214,7 +218,7 @@ function trimmedOrNull(value: string | null | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
-export function formToPayload(form: QuestionnaireFormValue): Record<string, unknown> {
+export function formToPayload(form: QuestionnaireFormValue, includeAppointment = true): Record<string, unknown> {
   const phone = form.phone.trim() === PHONE_PREFIX ? "" : form.phone.trim();
   const married = hasSpouse(form);
   const spouseProperty = hadRegisteredMarriage(form);
@@ -258,8 +262,12 @@ export function formToPayload(form: QuestionnaireFormValue): Record<string, unkn
     has_weapon: form.has_weapon,
     weapon_details: form.has_weapon ? trimmedOrNull(form.weapon_details) : null,
     notes: trimmedOrNull(form.notes),
-    appointment_at: form.appointment_at || null,
-    appointment_note: trimmedOrNull(form.appointment_note),
+    ...(includeAppointment ? {
+      appointment_at: form.appointment_at || null,
+      appointment_time: form.appointment_at ? form.appointment_time || null : null,
+      appointment_kind: form.appointment_at ? form.appointment_kind || null : null,
+      appointment_note: trimmedOrNull(form.appointment_note),
+    } : {}),
     installment_mode: form.installment_mode === "manual" ? "manual" : "auto",
     installment_schedule:
       form.installment_mode === "manual"
@@ -311,11 +319,18 @@ export function removeDebtRow(debts: QuestionnaireDebt[], index: number): Questi
  * Блокирует сохранение только телефон — без него лид некому перезвонить. Остальное
  * проверяется по формату и лишь тогда, когда поле реально заполнили.
  */
-export function validateQuestionnaireForm(form: QuestionnaireFormValue): Record<string, string> {
+export function validateQuestionnaireForm(form: QuestionnaireFormValue, checkAppointment = true): Record<string, string> {
   const errors: Record<string, string> = {};
 
   const phoneError = validatePhone(form.phone);
   if (phoneError) errors.phone = phoneError;
+
+  if (checkAppointment && form.appointment_at) {
+    if (!form.appointment_time) errors.appointment_time = "Укажите время приёма";
+    else if (!(Date.parse(`${form.appointment_at}T${form.appointment_time}:00+03:00`) > Date.now())) {
+      errors.appointment_time = "Выберите будущее время по Москве";
+    }
+  }
 
   const nameError = validateLeadPersonName(form.full_name);
   if (nameError) errors.full_name = nameError;

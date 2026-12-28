@@ -20,7 +20,7 @@ import { DeskMoveDialog, type DeskStage } from "./DeskMoveDialog";
 import { WorkToday } from "../workspace/WorkToday";
 import { CallHistoryTimeline } from "./CallHistoryTimeline";
 import { DeskHistory, Earnings, FollowupDialog } from "./DeskResults";
-import { CallDeskCard } from "@/modules/questionnaires/CallDeskForm";
+import { CallDeskCard, DeskDuplicate, deskMatch, type DeskMatch } from "@/modules/questionnaires/CallDeskForm";
 import { LeadActionModal, type LeadActionKind } from "@/modules/questionnaires/LeadActionModal";
 import { LeadPanel } from "@/modules/questionnaires/LeadPanel";
 import type { CallCenterPayouts, LeadManagerOption, Questionnaire, QuestionnaireBrief } from "@/lib/types";
@@ -69,7 +69,7 @@ const TABS: Array<{ id: TabId; label: string; hint: string }> = [
   {
     id: "mine",
     label: "Мои лиды",
-    hint: "Кого вы завели сами и передали менеджеру — остаются у вас, пока человек не пришёл",
+    hint: "Здесь ваши заявки и повторные обращения, которые вы взяли на сопровождение.",
   },
   {
     id: "missed",
@@ -130,10 +130,10 @@ function isMine(item: QuestionnaireBrief, userId: string | undefined, mode: "ope
   if (!isOpenLead(item) || item.showed_at) return false;
   if (mode === "owner") {
     // У руководителя — все лиды, которые колл-центр уже «забрал» на себя.
-    return Boolean(item.followup_by_id || item.pool_intake);
+    return Boolean(item.desk_owner_id || item.followup_by_id || item.pool_intake);
   }
   if (!userId) return false;
-  return item.created_by_id === userId || item.followup_by_id === userId;
+  return item.desk_owner_id === userId || item.created_by_id === userId || item.followup_by_id === userId;
 }
 
 const EMPTY_INTAKE = { full_name: "", phone: PHONE_PREFIX, note: "", lead_source: "" };
@@ -184,6 +184,7 @@ export function CallDeskBoard({
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [intake, setIntake] = useState(EMPTY_INTAKE);
+  const [duplicate, setDuplicate] = useState<DeskMatch | null>(null);
   const [intakeError, setIntakeError] = useState<string | null>(null);
   const [intakeBusy, setIntakeBusy] = useState(false);
 
@@ -353,6 +354,7 @@ export function CallDeskBoard({
                 setIntakeError(nameError || phoneError || "Напишите короткую информацию");
                 return;
               }
+              setDuplicate(null);
               setIntakeError(null);
               setIntakeBusy(true);
               void (async () => {
@@ -372,7 +374,9 @@ export function CallDeskBoard({
                     tone: "success",
                   });
                 } catch (err) {
-                  setIntakeError(err instanceof ApiRequestError ? err.message : "Не удалось отдать лид");
+                  const match = deskMatch(err, intake.phone.trim());
+                  if (match) setDuplicate(match);
+                  else setIntakeError(err instanceof ApiRequestError ? err.message : "Не удалось отдать лид");
                 } finally {
                   setIntakeBusy(false);
                 }
@@ -381,7 +385,7 @@ export function CallDeskBoard({
           >
           <h2 className="text-sm font-semibold text-foreground">Новая заявка</h2>
             <p className="mt-0.5 text-xs text-muted">
-              Менеджера выбирает система. У него 20 минут на первый звонок.
+              Менеджера выбирает система. У него 20 минут на принятие лида.
             </p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_170px_1fr_1.3fr_auto]">
               <FormField label="Фамилия и имя">
@@ -394,7 +398,7 @@ export function CallDeskBoard({
               <FormField label="Телефон">
                 <PhoneInput
                   value={intake.phone}
-                  onValueChange={(phone) => setIntake((row) => ({ ...row, phone }))}
+                  onValueChange={(phone) => { setDuplicate(null); setIntake((row) => ({ ...row, phone })); }}
                 />
               </FormField>
               <FormField label="Источник">
@@ -419,6 +423,8 @@ export function CallDeskBoard({
             </div>
             {intakeError ? <p className="mt-2 text-xs text-danger">{intakeError}</p> : null}
           </form>
+          {duplicate && duplicate.phone === intake.phone.trim() &&
+            <DeskDuplicate match={duplicate} note={intake.note} />}
           {intakeOpen && (
             <section className="mt-4 min-w-0 space-y-2">
               <h2 className="text-sm font-semibold text-foreground">Раздача менеджерам</h2>

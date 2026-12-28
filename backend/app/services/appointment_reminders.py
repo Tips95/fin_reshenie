@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -19,6 +19,7 @@ from app.models.user import User
 from app.services.notifications import _VISIT_STATUSES
 
 KIND = "appointment_hour"
+INACTIVE = "appointment_inactive"
 ROLES = (UserRole.MANAGER, UserRole.HEAD_MANAGER, UserRole.OWNER)
 
 
@@ -62,25 +63,42 @@ def sync_appointments(db, recipient=None):
     now = local_now()
     current = now.astimezone(timezone.utc)
     due = {uid: (row, start, link) for uid, row, start, link in _due(db, now, recipient)}
-    unread = select(Notification.id).where(Notification.kind == KIND, Notification.read_at.is_(None))
+    # Прочитанное уведомление не повторяем. Снятая и вновь созданная запись
+    # на тот же час, напротив, должна получить новое напоминание.
+    active = select(Notification.id).where(
+        Notification.kind == KIND,
+        or_(Notification.read_at.is_(None), Notification.created_at >= current - timedelta(hours=1)),
+    )
     if recipient:
-        unread = unread.where(Notification.recipient_id == recipient)
-    stale = set(db.scalars(unread)) - due.keys()
+        active = active.where(Notification.recipient_id == recipient)
+    stale = set(db.scalars(active)) - due.keys()
     if stale:
-        db.execute(update(Notification).where(Notification.id.in_(stale)).values(read_at=current))
+        db.execute(update(Notification).where(Notification.id.in_(stale)).values(
+            read_at=func.coalesce(Notification.read_at, current), kind=INACTIVE,
+        ))
+        db.execute(update(PushDelivery).where(
+            PushDelivery.appointment_notification_id.in_(stale), PushDelivery.next_attempt_at.is_not(None),
+        ).values(state="cancelled", next_attempt_at=None))
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-    existing = set(db.scalars(select(Notification.id).where(Notification.id.in_(due.keys())))) if due else set()
+    existing = set(db.scalars(select(Notification.id).where(
+        Notification.id.in_(due.keys()), Notification.kind == KIND,
+    ))) if due else set()
     for uid in due.keys() - existing:
         row, start, link = due[uid]
         civil = link.startswith("/civil-cases/")
         topic = "Гражданское дело" if civil or row.appointment_kind == "civil" else "Приём в офисе"
         name = row.full_name or row.phone
         note = f" · {row.appointment_note[:180]}" if row.appointment_note else ""
-        result = db.execute(insert(Notification.__table__).values(
+        event = insert(Notification.__table__).values(
             id=uid, organization_id=row.organization_id, recipient_id=row.manager_id,
             questionnaire_id=None if civil else row.id, kind=KIND, link=link, created_at=current,
             title=f"{topic} · {start:%H:%M} МСК", body=f"{name} · {start:%d.%m} в {start:%H:%M}{note}",
-        ).on_conflict_do_nothing(index_elements=["id"]))
+        )
+        result = db.execute(event.on_conflict_do_update(
+            index_elements=["id"], where=Notification.kind == INACTIVE,
+            set_={"kind": KIND, "read_at": None, "created_at": current,
+                  "title": event.excluded.title, "body": event.excluded.body},
+        ))
         if result.rowcount != 1:
             continue
         devices = db.scalars(select(PushSubscription.id).where(

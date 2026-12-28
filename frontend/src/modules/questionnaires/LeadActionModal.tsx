@@ -6,6 +6,7 @@ import { Button, FormField, Input, Modal, Select } from "@/components/ui";
 import { ApiRequestError, questionnairesApi } from "@/lib/api-client";
 import { addDaysIsoDate, todayIsoDate } from "@/lib/format";
 import { fieldClass } from "@/modules/questionnaires/form-ui";
+import { notifyLeadChange } from "@/modules/questionnaires/useLeadPool";
 import type { Questionnaire } from "@/lib/types";
 
 export type LeadActionKind = "answered" | "no_answer" | "unqualify" | "appointment" | null;
@@ -58,6 +59,7 @@ export function LeadActionModal({
     setBusy(true);
     try {
       onUpdated(await action());
+      if (item.pool_intake) notifyLeadChange();
       onClose();
     } catch (error) {
       onError(error instanceof ApiRequestError ? error.message : fallback);

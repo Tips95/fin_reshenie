@@ -51,6 +51,29 @@ class LeadSchedule(BaseModel):
         return self
 
 
+class LeadDistributionUpdate(BaseModel):
+    shares: dict[UUID, Annotated[int, Field(strict=True, ge=0, le=100)]] | None
+
+    @field_validator("shares")
+    @classmethod
+    def validate_total(cls, value: dict[UUID, int] | None) -> dict[UUID, int] | None:
+        if value is not None and sum(value.values()) != 100:
+            raise ValueError("Сумма долей должна составлять 100%")
+        return value
+
+
+class DistributionManager(BaseModel):
+    id: UUID
+    full_name: str
+    in_lead_rotation: bool
+    on_shift: bool
+
+
+class LeadDistributionResponse(BaseModel):
+    shares: dict[UUID, int] | None
+    managers: list[DistributionManager]
+
+
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     phone: str | None = Field(default=None, max_length=32)

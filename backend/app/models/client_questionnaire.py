@@ -105,12 +105,16 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         default=0,
         server_default="0",
     )
+    # У старых карточек первая запись звонка восстановит серию по журналу.
+    no_answer_streak: Mapped[int | None] = mapped_column(Integer)
     # Клиент обещал подойти — напоминание менеджеру, отдельно от next_call_at.
     appointment_at: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     appointment_time: Mapped[str | None] = mapped_column(String(5))
     appointment_kind: Mapped[str | None] = mapped_column(String(16))
     appointment_note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Подтверждение явки накануне или утром. Без него менеджер о визите не узнаёт.
+    # Кто записал клиента, независимо от последующего подтверждения встречи.
+    appointment_booked_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # Подтверждение встречи накануне или утром.
     appointment_confirmed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -119,6 +123,8 @@ class ClientQuestionnaire(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     no_show_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # Личное сопровождение повторной заявки, без влияния на выплаты и раздачу.
+    desk_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     # Кто подтвердил или перезаписал. В момент явки копируется в brought_by_id.
     followup_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),

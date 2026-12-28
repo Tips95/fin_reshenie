@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -16,12 +17,14 @@ from app.models import (
 )
 from app.models.enums import EngagementStage, LeadStatus, UserRole
 from app.schemas.civil_case import CivilCaseCreate
+from app.schemas.user import LeadDistributionUpdate
 from app.schemas.questionnaire import (
     DeskMove,
     PoolLeadAccept, PoolLeadCreate, PoolLeadPin, PoolLeadReassign, PoolLeadTransfer,
-    QuestionnaireCallCreate, QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
+    QuestionnaireAppointmentRequest, QuestionnaireCallCreate, QuestionnaireAssignRequest, QuestionnaireCreateClientRequest, QuestionnaireUnqualifyRequest,
 )
 from app.services import questionnaires as leads
+from app.services.lead_distribution import get_distribution, save_distribution
 from app.services.civil_cases import create_civil_case, to_civil_case_response
 from app.services.document_collection import (
     convert_client_to_bankruptcy, record_document_collection_payment,
@@ -233,6 +236,109 @@ def expire(db, item):
     item.pool_assigned_at = datetime.now(timezone.utc) - timedelta(minutes=21)
     db.commit()
     return leads.pass_expired_pool_leads(db)
+
+
+@pytest.mark.parametrize("event", ["visit", "booking", "legacy_booking", "legacy_visit"])
+def test_visit_or_booking_prevents_automatic_reassignment(db, team, event):
+    operator, manager, owner = team
+    staff(db, UserRole.MANAGER, "Б", owner.organization)
+    item = new_lead(db, operator)
+    if event == "visit":
+        leads.mark_showed(db, manager, item.id)
+    elif event == "booking":
+        leads.set_questionnaire_appointment(db, manager, item.id, QuestionnaireAppointmentRequest(
+            appointment_at=local_today() + timedelta(days=1), appointment_time="13:10"))
+    elif event == "legacy_booking":
+        item.appointment_at = local_today()
+    else:
+        item.showed_at = datetime.now(timezone.utc)
+    assert leads.pool_accept_deadline(item) is None
+    if not event.startswith("legacy"):
+        assert item.pool_accepted_at is not None
+    assert expire(db, item) == 0
+    assert item.assigned_manager_id == manager.id
+    assert item.pool_accepted_at and not item.call_attempts and not item.pool_pass_count
+    assignment = db.scalars(select(PoolLeadAssignment)).one()
+    assert assignment.accepted_at and not assignment.released_at
+
+
+@pytest.mark.parametrize("from_card", [True, False])
+def test_first_answer_keeps_callback(db, team, from_card):
+    operator, manager, _ = team
+    item = new_lead(db, operator)
+    data = dict(outcome="answered", comment="Просит перезвонить",
+                next_call_at=local_today() + timedelta(days=1), next_call_time="14:15")
+    if from_card:
+        leads.log_questionnaire_call(db, manager, item.id, QuestionnaireCallCreate(**data))
+    else:
+        leads.accept_pool_lead(db, manager, item.id, PoolLeadAccept(**data))
+    assert item.pool_accepted_at and item.call_attempts == 1
+    assert item.lead_status == LeadStatus.IN_PROGRESS
+    assert item.next_call_at == data["next_call_at"] and item.next_call_time == "14:15"
+    assert expire(db, item) == 0
+
+
+def test_percentage_rotation_is_separate_from_open_leads_and_retries(db, team):
+    operator, a, owner = team
+    old = new_lead(db, operator)
+    leads.pin_pool_lead(db, a, old.id)
+    b = staff(db, UserRole.MANAGER, "Б", owner.organization)
+    c = staff(db, UserRole.HEAD_MANAGER, "В", owner.organization)
+    d = staff(db, UserRole.MANAGER, "Г", owner.organization)
+    shares = {a.id: 40, b.id: 30, c.id: 20, d.id: 10}
+    rule = LeadDistributionUpdate(shares=shares)
+    assert get_distribution(db, owner).shares is None
+    assert save_distribution(db, owner, rule).shares == shares
+    first = new_lead(db, operator, "+79000000011")
+    assert first.assigned_manager_id == a.id
+    assert expire(db, first) == 1
+    assert first.assigned_manager_id == b.id
+    assert old.assigned_manager_id == a.id and old.pool_accepted_at
+    # Повторное сохранение тех же долей не начинает цикл заново.
+    save_distribution(db, owner, rule)
+    ids = [a.id]
+    for i in range(9):
+        lead = new_lead(db, operator, f"+7900000002{i}")
+        ids.append(lead.assigned_manager_id)
+        lead.lead_status = LeadStatus.UNQUALIFIED
+        db.commit()
+        db.expire_all()
+    assert Counter(ids) == {a.id: 4, b.id: 3, c.id: 2, d.id: 1}
+    save_distribution(db, owner, LeadDistributionUpdate(shares={a.id: 0, b.id: 0, c.id: 0, d.id: 100}))
+    last = new_lead(db, operator, "+79000000031")
+    assert last.assigned_manager_id == d.id and old.assigned_manager_id == a.id
+    assert expire(db, last) == 0
+    assert last.pool_needs_attention and last.assigned_manager_id is None
+    # Ноль запрещает автоматическое назначение, ручной выбор остаётся доступен.
+    leads.reassign_pool_lead(db, owner, last.id, PoolLeadReassign(manager_id=a.id))
+    assert last.assigned_manager_id == a.id
+    assert save_distribution(db, owner, LeadDistributionUpdate(shares=None)).shares is None
+    assert new_lead(db, operator, "+79000000032").assigned_manager_id == c.id
+
+
+def test_percentage_rotation_respects_schedule_pause_and_zero(db, team, monkeypatch):
+    operator, a, owner = team
+    b = staff(db, UserRole.MANAGER, "Б", owner.organization)
+    c = staff(db, UserRole.MANAGER, "В", owner.organization)
+    d = staff(db, UserRole.MANAGER, "Г", owner.organization)
+    monday = datetime(2026, 12, 14, 9, tzinfo=LOCAL_TZ)
+    monkeypatch.setattr(leads, "local_now", lambda: monday)
+    a.lead_schedule = dict(days=[1], start="09:00", end="18:00")
+    db.commit()
+    save_distribution(db, owner, LeadDistributionUpdate(shares={a.id: 60, b.id: 30, c.id: 10, d.id: 0}))
+    ids = [new_lead(db, operator, f"+7900000004{i}").assigned_manager_id for i in range(4)]
+    assert Counter(ids) == {b.id: 3, c.id: 1}
+    b.in_lead_rotation = False
+    db.commit()
+    assert new_lead(db, operator, "+79000000051").assigned_manager_id == c.id
+    c.is_active = False
+    db.commit()
+    newcomer = staff(db, UserRole.MANAGER, "Д", owner.organization)
+    assert get_distribution(db, owner).shares[newcomer.id] == 0
+    assert new_lead(db, operator, "+79000000052").pool_needs_attention
+    a.lead_schedule = None
+    db.commit()
+    assert new_lead(db, operator, "+79000000053").assigned_manager_id == a.id
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])

@@ -77,6 +77,16 @@ export interface LeadSchedule {
   away_until: string | null;
 }
 
+export interface LeadDistribution {
+  shares: Record<string, number> | null;
+  managers: {
+    id: string;
+    full_name: string;
+    in_lead_rotation: boolean;
+    on_shift: boolean;
+  }[];
+}
+
 export interface User {
   id: string;
   organization_id: string;
@@ -912,6 +922,7 @@ export interface QuestionnaireBrief {
   appointment_confirmed_at?: string | null;
   showed_at?: string | null;
   no_show_count?: number;
+  desk_owner_id?: string | null;
   followup_by_id?: string | null;
   brought_by_id?: string | null;
   followup_requested_at?: string | null;
@@ -931,7 +942,7 @@ export interface QuestionnaireBrief {
 }
 
 export type PoolLeadAccept =
-  | { outcome: "answered"; comment: string }
+  | { outcome: "answered"; comment: string; next_call_at?: string; next_call_time?: string }
   | { outcome: "no_answer"; comment: string | null; next_call_at: string; next_call_time: string };
 
 export type VisitKind = "office" | "remote";

@@ -19,6 +19,7 @@ import type {
   ManagerFirstCommissionsOverview,
   ManagerTask,
   InstallmentPlan,
+  LeadDistribution,
   MandatoryPayment,
   OperatingExpense,
   ExpensePayment,
@@ -336,6 +337,11 @@ export async function uploadFiles<T = unknown>(
 }
 
 export const authApi = {
+  requestPasswordReset: (login: string) =>
+    apiFetch<{ channel: "email" | "whatsapp" }>("/auth/request-password-reset", {
+      method: "POST",
+      body: JSON.stringify({ login }),
+    }),
   resetPassword: (code: string, password: string) =>
     apiFetch<void>("/auth/reset-password", { method: "POST", body: JSON.stringify({ code, password }) }),
   login: (login: string, password: string) =>
@@ -571,6 +577,11 @@ export const tasksApi = {
 };
 
 export const usersApi = {
+  distribution: () => apiFetch<LeadDistribution>("/users/lead-distribution"),
+  saveDistribution: (shares: LeadDistribution["shares"]) =>
+    apiFetch<LeadDistribution>("/users/lead-distribution", {
+      method: "PUT", body: JSON.stringify({ shares }),
+    }),
   recovery: (id: string) =>
     apiFetch<{ code: string; expires_at: string }>(`/users/${id}/password-recovery`, { method: "POST" }),
   list: () => apiFetch<User[]>(`/users?_=${Date.now()}`),
@@ -812,6 +823,11 @@ export const questionnairesApi = {
     apiFetch<Questionnaire>("/questionnaires/desk", {
       method: "POST",
       body: JSON.stringify(data),
+    }),
+  claimDesk: (id: string, phone: string, comment: string) =>
+    apiFetch<Questionnaire>("/questionnaires/" + id + "/desk-claim", {
+      method: "POST",
+      body: JSON.stringify({ phone, comment }),
     }),
   updateDesk: (id: string, data: { phone: string; full_name?: string; situation: string }) =>
     apiFetch<Questionnaire>(`/questionnaires/${id}/desk`, {

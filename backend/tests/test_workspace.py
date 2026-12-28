@@ -365,6 +365,21 @@ def test_timed_lead_reminder_midnight_reassignment_and_cancel(office, monkeypatc
     assert o.db.scalars(events).one().recipient_id == o.user.id
     job = o.db.scalars(select(PushDelivery)).one()
     assert reminders.current_push_link(o.db, job) == f"/questionnaires/{item.id}"
+    # Чтение не создаёт дублей, отмена и новая запись на то же время повторяют напоминание.
+    o.db.scalars(events).one().read_at = clock
+    o.db.commit()
+    reminders.sync_appointments(o.db)
+    assert not o.db.scalar(events)
+    set_questionnaire_appointment(o.db, o.user, item.id, QuestionnaireAppointmentRequest())
+    reminders.sync_appointments(o.db)
+    assert job.state == "cancelled" and job.next_attempt_at is None
+    set_questionnaire_appointment(o.db, o.user, item.id, QuestionnaireAppointmentRequest(
+        appointment_at=day, appointment_time="00:20", appointment_note="Новая запись"))
+    reminders.sync_appointments(o.db)
+    reminders.sync_appointments(o.db)
+    assert "Новая запись" in o.db.scalars(events).one().body
+    assert len(o.db.scalars(select(PushDelivery)).all()) == 2
+    job = o.db.scalars(select(PushDelivery).where(PushDelivery.state == "queued")).one()
     set_questionnaire_appointment(o.db, o.user, item.id, QuestionnaireAppointmentRequest(
         appointment_at=day, appointment_time="00:25"))
     assert not reminders.current_push_link(o.db, job)

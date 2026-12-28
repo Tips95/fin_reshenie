@@ -73,9 +73,9 @@ export function moscowIsoDateOffset(deltaDays: number): string {
 export function isLeadCallbackDue(item: {
   lead_status: string;
   next_call_at: string | null;
-}): boolean {
-  if (item.lead_status !== "no_answer" || !item.next_call_at) return false;
-  return item.next_call_at.slice(0, 10) <= todayIsoDate();
+}, today = todayIsoDate()): boolean {
+  if (!item.next_call_at || !["new", "in_progress", "no_answer"].includes(item.lead_status)) return false;
+  return item.next_call_at.slice(0, 10) <= today;
 }
 
 export { isLeadAppointmentDue } from "./lead-appointments";

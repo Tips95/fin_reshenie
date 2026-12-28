@@ -18,6 +18,7 @@ from app.schemas.questionnaire import (
     DeskLeadCreate,
     DeskMove,
     FollowupResult,
+    DeskLeadClaim,
     DeskLeadUpdate,
     PoolLeadAccept,
     PoolLeadCreate,
@@ -78,6 +79,7 @@ from app.services.questionnaires import (
     to_questionnaire_brief,
     to_questionnaire_response,
     transfer_pool_lead,
+    claim_desk_lead,
     update_desk_lead,
     update_questionnaire,
 )
@@ -274,6 +276,8 @@ def post_questionnaire(
     current_user: User = Depends(_require_lead_user),
     db: Session = Depends(get_db),
 ) -> QuestionnaireResponse:
+    if payload.appointment_at and not payload.appointment_time:
+        raise HTTPException(422, "Укажите время приёма по Москве")
     item = create_questionnaire(db, current_user, payload)
     return to_questionnaire_response(item)
 
@@ -290,6 +294,16 @@ def get_questionnaire(
         user=current_user,
     )
     return to_questionnaire_response(item)
+
+
+@router.post("/{questionnaire_id}/desk-claim", response_model=QuestionnaireResponse)
+def post_desk_claim(
+    questionnaire_id: UUID,
+    payload: DeskLeadClaim,
+    current_user: User = Depends(_require_lead_desk),
+    db: Session = Depends(get_db),
+) -> QuestionnaireResponse:
+    return to_questionnaire_response(claim_desk_lead(db, current_user, questionnaire_id, payload))
 
 
 @router.patch("/{questionnaire_id}/desk", response_model=QuestionnaireResponse)

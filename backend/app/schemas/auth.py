@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,6 +10,14 @@ from app.schemas.organization import OrganizationFeatures
 class LoginRequest(BaseModel):
     login: str = Field(min_length=1, description="Email или телефон")
     password: str = Field(min_length=1)
+
+
+class PasswordResetRequest(BaseModel):
+    login: str = Field(min_length=1, max_length=255)
+
+
+class PasswordResetChannel(BaseModel):
+    channel: Literal["email", "whatsapp"]
 
 
 class PasswordReset(BaseModel):

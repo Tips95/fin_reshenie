@@ -52,7 +52,7 @@ def sync_work_reminders(db: Session, user: User) -> None:
             or_(Lead.pool_intake.is_(False), Lead.pool_accepted_at.is_not(None)),
         )
         if operator:
-            mine = or_(Lead.created_by_id == user.id, Lead.followup_by_id == user.id,
+            mine = or_(Lead.created_by_id == user.id, Lead.followup_by_id == user.id, Lead.desk_owner_id == user.id,
                        Lead.followup_requested_at.is_not(None))
             stmt = stmt.where(or_(missed, and_(call_due, mine)),
                               or_(Lead.lead_status != LeadStatus.CONVERTED,

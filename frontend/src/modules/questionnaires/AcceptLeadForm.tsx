@@ -18,9 +18,11 @@ export function AcceptLeadForm({
   const [comment, setComment] = useState("");
   const [day, setDay] = useState(() => addDaysIsoDate(1));
   const [time, setTime] = useState("");
+  const [callback, setCallback] = useState(false);
   const text = comment.trim().replace(/\s+/g, " ");
   const inFuture = Date.parse(`${day}T${time}:00+03:00`) > Date.now();
-  const ready = outcome === "no_answer" ? inFuture : outcome === "answered" && text.length >= 5;
+  const needsCallback = outcome === "no_answer" || (outcome === "answered" && callback);
+  const ready = !!outcome && (outcome === "no_answer" || text.length >= 5) && (!needsCallback || inFuture);
 
   return (
     <div className="space-y-3">
@@ -41,30 +43,40 @@ export function AcceptLeadForm({
         </Button>
       </div>
       {outcome === "answered" ? (
-        <FormField label="О чём договорились" required>
-          <textarea
-            className={textareaClass}
-            maxLength={2000}
-            rows={3}
-            value={comment}
-            autoFocus
-            placeholder="Придёт в четверг, долг около 400 тысяч"
-            onChange={(event) => setComment(event.target.value)}
-          />
-        </FormField>
-      ) : outcome === "no_answer" ? (
         <>
-          <FormField label="Что было">
+          <FormField label="О чём договорились" required>
             <textarea
               className={textareaClass}
               maxLength={2000}
-              rows={2}
+              rows={3}
               value={comment}
               autoFocus
-              placeholder="Не берёт, сбросил, вне зоны"
+              placeholder="Придёт в четверг, долг около 400 тысяч"
               onChange={(event) => setComment(event.target.value)}
             />
           </FormField>
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input type="checkbox" checked={callback} onChange={event => setCallback(event.target.checked)} />
+            Запланировать перезвон
+          </label>
+        </>
+      ) : outcome === "no_answer" ? (
+        <FormField label="Что было">
+          <textarea
+            className={textareaClass}
+            maxLength={2000}
+            rows={2}
+            value={comment}
+            autoFocus
+            placeholder="Не берёт, сбросил, вне зоны"
+            onChange={(event) => setComment(event.target.value)}
+          />
+        </FormField>
+      ) : (
+        <p className="text-xs text-muted">Выберите результат разговора с клиентом.</p>
+      )}
+      {needsCallback && (
+        <>
           <div className="grid grid-cols-2 gap-2">
             <FormField label="Перезвонить" required>
               <Input type="date" min={todayIsoDate()} required value={day} onChange={(e) => setDay(e.target.value)} />
@@ -75,8 +87,6 @@ export function AcceptLeadForm({
           </div>
           {day && time && !inFuture ? <p className="text-xs text-danger">Укажите время в будущем.</p> : null}
         </>
-      ) : (
-        <p className="text-xs text-muted">Выберите результат разговора с клиентом.</p>
       )}
       <div className="flex justify-end">
         <Button
@@ -85,7 +95,7 @@ export function AcceptLeadForm({
           onClick={() => {
             if (!outcome || !ready) return;
             onSubmit(outcome === "answered"
-              ? { outcome, comment: text }
+              ? { outcome, comment: text, ...(callback ? { next_call_at: day, next_call_time: time } : {}) }
               : { outcome, comment: text || null, next_call_at: day, next_call_time: time });
           }}
         >

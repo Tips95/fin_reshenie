@@ -202,11 +202,11 @@ def _today_visit_filters(user: User):
         from app.services.questionnaires import OPERATOR_QUEUE_FROM
         from app.core.time import local_day_bounds
         start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
-        filters.append((ClientQuestionnaire.created_at >= start) | (ClientQuestionnaire.followup_requested_at >= start))
+        filters.append((ClientQuestionnaire.created_at >= start) | (ClientQuestionnaire.followup_requested_at >= start)
+                       | (ClientQuestionnaire.desk_owner_id == user.id))
     if user.role in {UserRole.OPERATOR, UserRole.OWNER}:
         return tuple(filters)
     if user.role in {UserRole.MANAGER, UserRole.HEAD_MANAGER}:
-        filters.append(ClientQuestionnaire.appointment_confirmed_at.is_not(None) | ClientQuestionnaire.appointment_time.is_not(None))
         if user.role == UserRole.MANAGER:
             filters.append(ClientQuestionnaire.assigned_manager_id == user.id)
         return tuple(filters)

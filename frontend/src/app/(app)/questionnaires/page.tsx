@@ -67,15 +67,16 @@ function leadTitle(item: QuestionnaireBrief): string {
 
 function matchesStatus(item: QuestionnaireBrief, filter: StatusFilter, today: string): boolean {
   if (filter === "all") return true;
-  if (filter === "due") return isLeadCallbackDue(item);
+  if (filter === "due") return isLeadCallbackDue(item, today);
   if (filter === "appointment") return isLeadAppointmentDue(item, today);
   return item.lead_status === filter;
 }
 
-function formatCallbackCell(nextCallAt: string | null, time: string | null): { text: string; due: boolean } {
+function formatCallbackCell(item: QuestionnaireBrief, today: string): { text: string; due: boolean } {
+  const { next_call_at: nextCallAt, next_call_time: time } = item;
   if (!nextCallAt) return { text: "—", due: false };
   const day = nextCallAt.slice(0, 10);
-  const due = isLeadCallbackDue({ lead_status: "no_answer", next_call_at: nextCallAt });
+  const due = isLeadCallbackDue(item, today);
   return { text: time ? `${formatDate(day)} · ${time} МСК` : formatDate(day), due };
 }
 
@@ -223,7 +224,7 @@ function QuestionnairesPageContent() {
     };
     for (const item of items) {
       next[item.lead_status] += 1;
-      if (isLeadCallbackDue(item)) next.due += 1;
+      if (isLeadCallbackDue(item, today)) next.due += 1;
       if (isLeadAppointmentDue(item, today)) next.appointment += 1;
     }
     return next;
@@ -449,8 +450,8 @@ function QuestionnairesPageContent() {
             </thead>
             <tbody>
               {visibleItems.map((item) => {
-                const due = isLeadCallbackDue(item) || isLeadAppointmentDue(item, today);
-                const callback = formatCallbackCell(item.next_call_at, item.next_call_time);
+                const callback = formatCallbackCell(item, today);
+                const due = callback.due || isLeadAppointmentDue(item, today);
                 const appointment = formatAppointmentCell(item, today);
                 const tel = phoneToTelHref(item.phone);
                 const phoneLabel = formatPhoneDisplay(item.phone);

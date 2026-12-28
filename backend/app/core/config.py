@@ -65,6 +65,13 @@ class Settings(BaseSettings):
     GREEN_API_TOKEN_INSTANCE: str = ""
     GREEN_API_SEND_DELAY_SECONDS: float = 0.7
 
+    PASSWORD_RESET_PUBLIC_URL: str = ""
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 465
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""
+
     # Пустые значения — ключи создаются один раз и хранятся в базе.
     VAPID_PUBLIC_KEY: str = ""
     VAPID_PRIVATE_KEY: str = ""

@@ -42,6 +42,7 @@ from app.schemas.questionnaire import (
     DeskMove,
     FollowupResult,
     DeskLeadCreate,
+    DeskLeadClaim,
     DeskLeadUpdate,
     PoolLeadAccept,
     PoolLeadCreate,
@@ -72,7 +73,13 @@ from app.schemas.questionnaire import (
     QuestionnaireUnqualifyRequest,
     QuestionnaireUpdate,
 )
-from app.schemas.user import LeadSchedule
+from app.services.lead_distribution import (
+    POOL_ASSIGN_ROLES,
+    distribution_for_update,
+    on_shift as _on_shift,
+    pool_managers,
+    weighted_assignee,
+)
 from app.services.access import ensure_client_read_access, ensure_client_write_access
 from app.services.agent_ranking import sync_agent_ranking_for_client
 from app.services.agents import active_curator_id
@@ -169,7 +176,7 @@ def manager_can_access_questionnaire(item: ClientQuestionnaire, user: User) -> b
     if user.role == UserRole.AGENT:
         return item.source_agent_id == user.id
     if user.role == UserRole.OPERATOR:
-        return _operator_queue_visible(item)
+        return item.desk_owner_id == user.id or _operator_queue_visible(item)
     if user.role != UserRole.MANAGER:
         return True
     if item.created_by_id == user.id or item.assigned_manager_id == user.id:
@@ -188,7 +195,8 @@ def _apply_questionnaire_visibility_filter(stmt, user: User):
         return stmt.where(ClientQuestionnaire.source_agent_id == user.id)
     if user.role == UserRole.OPERATOR:
         day_start, _ = local_day_bounds(OPERATOR_QUEUE_FROM)
-        return stmt.where(or_(ClientQuestionnaire.created_at >= day_start,
+        return stmt.where(or_(ClientQuestionnaire.desk_owner_id == user.id,
+                              ClientQuestionnaire.created_at >= day_start,
                               ClientQuestionnaire.followup_requested_at >= day_start))
     if user.role != UserRole.MANAGER:
         return stmt
@@ -341,7 +349,7 @@ def list_questionnaires(
         )
     if due_only:
         stmt = stmt.where(
-            ClientQuestionnaire.lead_status == LeadStatus.NO_ANSWER,
+            ClientQuestionnaire.lead_status.in_(_OPEN_VISIT_STATUSES),
             ClientQuestionnaire.next_call_at <= local_today(),
         )
     if appointment_due:
@@ -390,6 +398,11 @@ def find_existing_questionnaire_by_phone(
     """Один номер — один лид в организации. Сравнение по последним 10 цифрам."""
     if not phone_has_minimum_digits(phone):
         return None
+    if db.get_bind().dialect.name == "postgresql":
+        # Вторая одновременная запись того же номера дождётся первой проверки и сохранения.
+        db.execute(select(func.pg_advisory_xact_lock(
+            func.hashtext(str(organization_id)), func.hashtext(normalize_phone(phone)[-10:]),
+        )))
     # Только id и телефон: целые анкеты с JSON кредиторов и документов на
     # больших базах грузились десятки секунд, и сохранение лида «висело».
     stmt = select(ClientQuestionnaire.id, ClientQuestionnaire.phone).where(
@@ -406,6 +419,16 @@ def find_existing_questionnaire_by_phone(
 
 def duplicate_questionnaire_payload(item: ClientQuestionnaire, user: User) -> dict[str, str]:
     title = (item.full_name or "").strip() or item.phone
+    if user.role == UserRole.OPERATOR and _can_claim_desk_lead(item, user):
+        result = {
+            "code": "duplicate_questionnaire", "desk_claim_id": str(item.id),
+            "message": f"Повторное обращение · {title}",
+            "full_name": item.full_name or "", "phone": item.phone,
+            "manager_name": item.assigned_manager.full_name if item.assigned_manager else "",
+        }
+        if manager_can_access_questionnaire(item, user):
+            result["questionnaire_id"] = str(item.id)
+        return result
     if not manager_can_access_questionnaire(item, user):
         # Без questionnaire_id: иначе форма уходит на чужую карточку, а там 404.
         owner = item.assigned_manager or item.created_by
@@ -431,7 +454,8 @@ def duplicate_questionnaire_payload(item: ClientQuestionnaire, user: User) -> di
     }
 
 
-def _set_visit_fields(item, payload):
+def _set_visit_fields(item, payload, user: User):
+    previous = (item.appointment_at, item.appointment_time)
     if (item.appointment_at, item.appointment_time) != (payload.appointment_at, payload.appointment_time):
         validate_appointment(payload.appointment_at, payload.appointment_time)
     if item.appointment_at != payload.appointment_at or "appointment_time" in payload.model_fields_set:
@@ -440,6 +464,9 @@ def _set_visit_fields(item, payload):
         item.appointment_kind = payload.appointment_kind
     item.appointment_at = payload.appointment_at
     item.appointment_note = payload.appointment_note
+    if previous != (item.appointment_at, item.appointment_time):
+        item.appointment_confirmed_at = None
+        item.appointment_booked_by_id = user.id if item.appointment_at and user.role == UserRole.OPERATOR else None
 
 
 def create_questionnaire(
@@ -672,11 +699,13 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
         notes=payload.situation,
         filled_date=local_today(),
         appointment_at=appointment_at,
+        appointment_booked_by_id=user.id if appointment_at and user.role == UserRole.OPERATOR else None,
         appointment_time=payload.appointment_time if appointment_at else None,
         appointment_kind=payload.appointment_kind,
         appointment_note=appointment_note,
         next_call_at=next_call_at,
         call_attempts=1,
+        no_answer_streak=int(outcome == LeadCallOutcome.NO_ANSWER),
         last_call_at=now,
         unqualified_reason=unqualified_reason,
         unqualified_at=now if unqualified_reason else None,
@@ -711,7 +740,6 @@ def create_desk_lead(db: Session, user: User, payload: DeskLeadCreate) -> Client
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
 
-POOL_ASSIGN_ROLES = (UserRole.MANAGER, UserRole.HEAD_MANAGER)
 POOL_ACCEPT_MINUTES = 20
 POOL_ACCEPT_WINDOW = timedelta(minutes=POOL_ACCEPT_MINUTES)
 
@@ -726,26 +754,12 @@ def pool_accept_deadline(item: ClientQuestionnaire) -> datetime | None:
     """20 минут есть только у менеджера и начальника отдела. У руководителя лид остаётся."""
     if not item.pool_intake or item.pool_assigned_at is None or item.pool_accepted_at is not None:
         return None
-    if item.pool_needs_attention or item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED}:
+    if item.appointment_at or item.showed_at or item.pool_needs_attention or item.lead_status in {LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED}:
         return None
     manager = item.assigned_manager
     if manager is None or manager.role not in POOL_ASSIGN_ROLES:
         return None
     return _as_utc(item.pool_assigned_at) + POOL_ACCEPT_WINDOW
-
-
-def _on_shift(person: User, now: datetime) -> bool:
-    if person.lead_schedule is None:
-        return True
-    try:
-        schedule = LeadSchedule.model_validate(person.lead_schedule)
-    except ValueError:
-        return False
-    return (
-        now.weekday() in schedule.days
-        and schedule.start <= now.strftime("%H:%M") < schedule.end
-        and (schedule.away_until is None or now.date() > schedule.away_until)
-    )
 
 
 def next_pool_assignee(
@@ -755,28 +769,22 @@ def next_pool_assignee(
     exclude_ids: set[UUID] | None = None,
     required: bool = True,
 ) -> User | None:
-    """Следующий в раздаче: меньше всего открытых лидов, при равенстве — по имени."""
-    people = list(
-        db.scalars(
-            select(User).where(
-                User.organization_id == organization_id,
-                User.deleted_at.is_(None),
-                User.is_active.is_(True),
-                User.role.in_(POOL_ASSIGN_ROLES),
-                User.in_lead_rotation.is_(True),
-            )
-        )
-    )
+    """Выбирает по долям руководителя или по числу открытых лидов."""
+    rule = distribution_for_update(db, organization_id)
     now = local_now()
     people = [
-        person for person in people
+        person for person in db.scalars(pool_managers(organization_id).where(User.in_lead_rotation.is_(True)))
         if (not exclude_ids or person.id not in exclude_ids) and _on_shift(person, now)
     ]
-    if not people:
+    if rule:
+        selected = weighted_assignee(db, rule, people, retry=bool(exclude_ids))
+        if selected:
+            return selected
+    if rule or not people:
         if required:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Нет менеджеров в раздаче. Руководитель включает их в разделе «Команда».",
+                detail="Нет доступных менеджеров. Проверьте доли и графики в разделе «Команда».",
             )
         return None
     counts = {
@@ -885,6 +893,19 @@ def _mark_pool_assignment_accepted(db: Session, item: ClientQuestionnaire, accep
         row.accepted_at = accepted_at
 
 
+def _pin_visit(db: Session, item: ClientQuestionnaire) -> None:
+    """Запись и фактический визит останавливают таймер без фиктивного звонка."""
+    if (not item.pool_intake or item.pool_accepted_at or item.pool_needs_attention
+            or not item.assigned_manager_id or not (item.appointment_at or item.showed_at)
+            or item.lead_status not in _OPEN_VISIT_STATUSES):
+        return
+    now = datetime.now(timezone.utc)
+    item.pool_accepted_at = now
+    if item.lead_status == LeadStatus.NEW:
+        item.lead_status = LeadStatus.IN_PROGRESS
+    _mark_pool_assignment_accepted(db, item, now)
+
+
 def _stop_lost_lead(db: Session, item: ClientQuestionnaire, now: datetime) -> None:
     item.next_call_at = None
     item.next_call_time = None
@@ -894,7 +915,10 @@ def _stop_lost_lead(db: Session, item: ClientQuestionnaire, now: datetime) -> No
 
 
 def _restart_lost_pool_lead(db: Session, item: ClientQuestionnaire) -> None:
-    if not item.pool_intake or item.lead_status != LeadStatus.UNQUALIFIED:
+    if item.lead_status != LeadStatus.UNQUALIFIED:
+        return
+    item.no_answer_streak = 0
+    if not item.pool_intake:
         return
     item.pool_round += 1
     item.pool_accepted_at = None
@@ -903,7 +927,10 @@ def _restart_lost_pool_lead(db: Session, item: ClientQuestionnaire) -> None:
         _notify_pool_attention(db, item)
     else:
         item.pool_assigned_at = datetime.now(timezone.utc)
-        _start_pool_assignment(db, item, item.assigned_manager_id, item.pool_assigned_at)
+        if item.showed_at:
+            item.pool_accepted_at = item.pool_assigned_at
+        _start_pool_assignment(db, item, item.assigned_manager_id, item.pool_assigned_at, item.pool_accepted_at)
+        db.flush()
 
 
 def _notify_pool_attention(db: Session, item: ClientQuestionnaire, missed: User | None = None) -> None:
@@ -1184,8 +1211,14 @@ def pass_expired_pool_leads(db: Session) -> int:
     )
     moved = 0
     timed_out = 0
+    pinned = False
     supervisors: dict[UUID, list[UUID]] = {}
     for item in items:
+        if item.appointment_at or item.showed_at:
+            # В том числе записи, сделанные до исправления таймера.
+            _pin_visit(db, item)
+            pinned = True
+            continue
         previous = db.get(User, item.assigned_manager_id)
         if previous is None or previous.role not in POOL_ASSIGN_ROLES:
             continue
@@ -1209,6 +1242,8 @@ def pass_expired_pool_leads(db: Session) -> int:
                 ClientQuestionnaire.assigned_manager_id == previous.id,
                 ClientQuestionnaire.pool_assigned_at == item.pool_assigned_at,
                 ClientQuestionnaire.pool_accepted_at.is_(None),
+                ClientQuestionnaire.appointment_at.is_(None),
+                ClientQuestionnaire.showed_at.is_(None),
                 ClientQuestionnaire.pool_needs_attention.is_(False),
                 ClientQuestionnaire.lead_status.in_(_OPEN_VISIT_STATUSES),
                 ClientQuestionnaire.client_id.is_(None),
@@ -1282,14 +1317,29 @@ def pass_expired_pool_leads(db: Session) -> int:
             questionnaire_id=item.id,
         )
         moved += 1
-    if timed_out:
+    if timed_out or pinned:
         db.commit()
         db.expire_all()
     return moved
 
 
+def _count_call(item: ClientQuestionnaire, outcome: LeadCallOutcome, now: datetime) -> None:
+    streak = item.no_answer_streak
+    if streak is None:
+        streak = 0
+        # История загружена от последнего звонка к первому. Общий счётчик
+        # включает и успешные разговоры, по нему закрывать лид нельзя.
+        for call in item.calls[:MAX_NO_ANSWER - 1]:
+            if call.outcome != LeadCallOutcome.NO_ANSWER:
+                break
+            streak += 1
+    item.no_answer_streak = streak + 1 if outcome == LeadCallOutcome.NO_ANSWER else 0
+    item.call_attempts = (item.call_attempts or 0) + 1
+    item.last_call_at = now
+
+
 def _check_pool_callback(payload: PoolLeadAccept | QuestionnaireCallCreate) -> None:
-    if payload.outcome != LeadCallOutcome.NO_ANSWER:
+    if payload.outcome != LeadCallOutcome.NO_ANSWER and not (payload.next_call_at or payload.next_call_time):
         return
     if not payload.next_call_at or not payload.next_call_time:
         raise HTTPException(422, "Укажите дату и время следующего звонка по Москве")
@@ -1333,19 +1383,16 @@ def accept_pool_lead(
             comment=payload.comment,
         )
     )
-    item.call_attempts = (item.call_attempts or 0) + 1
-    item.last_call_at = now
+    _count_call(item, payload.outcome, now)
     item.pool_accepted_at = now
     _mark_pool_assignment_accepted(db, item, now)
+    item.next_call_at = payload.next_call_at
+    item.next_call_time = payload.next_call_time
     if reached:
-        item.next_call_at = None
-        item.next_call_time = None
         if item.lead_status in {LeadStatus.NEW, LeadStatus.NO_ANSWER}:
             item.lead_status = LeadStatus.IN_PROGRESS
     else:
         item.lead_status = LeadStatus.NO_ANSWER
-        item.next_call_at = payload.next_call_at
-        item.next_call_time = payload.next_call_time
     outcome_label = "Дозвонился" if reached else "Не дозвонился"
     log_audit(
         db,
@@ -1409,8 +1456,9 @@ def _move_pool_lead(
     item.pool_needs_attention = False
     item.assigned_manager_id = recipient.id
     item.pool_assigned_at = now
+    sticky = sticky or bool(item.appointment_at or item.showed_at)
     item.pool_accepted_at = now if sticky else None
-    item.lead_status = LeadStatus.NEW
+    item.lead_status = LeadStatus.IN_PROGRESS if item.appointment_at or item.showed_at else LeadStatus.NEW
     item.next_call_at = None
     item.next_call_time = None
     _start_pool_assignment(db, item, recipient.id, now, accepted_at=item.pool_accepted_at)
@@ -1614,6 +1662,40 @@ def _archive_lead(db: Session, user: User, item: ClientQuestionnaire, reason: st
     db.commit()
 
 
+def _can_claim_desk_lead(item: ClientQuestionnaire, user: User) -> bool:
+    return (
+        item.organization_id == user.organization_id and item.archived_at is None
+        and item.lead_status in _OPEN_VISIT_STATUSES and not item.showed_at
+        and not item.client_id and not item.civil_case_id
+        and item.desk_owner_id in (None, user.id)
+    )
+
+
+def claim_desk_lead(db: Session, user: User, questionnaire_id: UUID, payload: DeskLeadClaim) -> ClientQuestionnaire:
+    if user.role != UserRole.OPERATOR:
+        raise HTTPException(403, "Взять лид на сопровождение может только колл-центр")
+    phone = _desk_phone(payload.phone)
+    # A repeat inquiry may predate the desk cutoff. Require both the matched ID and the phone.
+    item = db.scalar(select(ClientQuestionnaire).where(
+        ClientQuestionnaire.organization_id == user.organization_id,
+        ClientQuestionnaire.id == questionnaire_id, ClientQuestionnaire.archived_at.is_(None),
+    ).with_for_update(of=ClientQuestionnaire).execution_options(populate_existing=True))
+    if item is None or not phones_equivalent(item.phone, phone):
+        raise HTTPException(404, "Проверьте номер и повторите поиск клиента")
+    if not _can_claim_desk_lead(item, user):
+        raise HTTPException(409, "Лид уже закрыт или закреплён за другим оператором")
+    if item.desk_owner_id is None:
+        item.desk_owner_id = user.id
+        log_audit(db, user=user, entity_type="client_questionnaire", entity_id=item.id,
+                  action=AuditAction.UPDATE, field_name="desk_owner_id", new_value=user.id)
+    comment = payload.comment.strip()
+    if comment:
+        db.add(QuestionnaireComment(organization_id=item.organization_id, questionnaire_id=item.id,
+                                    author_id=user.id, body=comment))
+    db.commit()
+    return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
+
+
 def update_desk_lead(
     db: Session,
     user: User,
@@ -1783,6 +1865,7 @@ def record_followup_result(db: Session, user: User, questionnaire_id: UUID, payl
         if item.appointment_at and item.appointment_at < now.date():
             item.appointment_at = item.appointment_time = None
             item.appointment_confirmed_at = None
+            item.appointment_booked_by_id = None
         item.next_call_at = payload.day
         item.next_call_time = payload.time
         label += f" · звонок {payload.day:%d.%m.%Y} в {payload.time} МСК"
@@ -1801,6 +1884,7 @@ def record_followup_result(db: Session, user: User, questionnaire_id: UUID, payl
         item.appointment_at = payload.day
         item.appointment_time = payload.time
         item.appointment_confirmed_at = now.astimezone(timezone.utc)
+        item.appointment_booked_by_id = user.id
         item.lead_status = LeadStatus.IN_PROGRESS
         item.next_call_at = item.next_call_time = None
         _remember_operator(item, user)
@@ -1811,14 +1895,14 @@ def record_followup_result(db: Session, user: User, questionnaire_id: UUID, payl
         item.next_call_at = item.next_call_time = None
     elif item.next_call_at and (item.next_call_at, item.next_call_time or "") <= (now.date(), now.strftime("%H:%M")):
         item.next_call_at = item.next_call_time = None
+    outcome = LeadCallOutcome.NO_ANSWER if result == "no_answer" else LeadCallOutcome.ANSWERED
     db.add(QuestionnaireCall(
         organization_id=user.organization_id, questionnaire_id=item.id, created_by_id=user.id,
-        outcome=LeadCallOutcome.NO_ANSWER if result == "no_answer" else LeadCallOutcome.ANSWERED,
+        outcome=outcome,
         created_at=now.astimezone(timezone.utc),
         comment=label + (f" — {note}" if note else ""),
     ))
-    item.last_call_at = now.astimezone(timezone.utc)
-    item.call_attempts = (item.call_attempts or 0) + 1
+    _count_call(item, outcome, now.astimezone(timezone.utc))
     log_audit(db, user=user, entity_type="client_questionnaire", entity_id=item.id,
               action=AuditAction.UPDATE, field_name="followup_result", new_value=result)
     db.commit()
@@ -1871,6 +1955,8 @@ def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuesti
     if item.lead_status == LeadStatus.UNQUALIFIED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Лид закрыт")
     if item.showed_at is not None:
+        _pin_visit(db, item)
+        db.commit()
         return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
     if user.role == UserRole.MANAGER and item.assigned_manager_id not in (None, user.id):
         raise HTTPException(
@@ -1881,12 +1967,15 @@ def mark_showed(db: Session, user: User, questionnaire_id: UUID) -> ClientQuesti
     if item.appointment_at is None:
         item.appointment_at = local_today()
     item.showed_at = datetime.now(timezone.utc)
+    _pin_visit(db, item)
     log_audit(
         db, user=user, entity_type="client_questionnaire", entity_id=item.id,
         action=AuditAction.UPDATE, field_name="showed_at", new_value=item.showed_at,
     )
     if item.appointment_confirmed_at is not None or (item.no_show_count or 0) > 0:
         item.brought_by_id = item.followup_by_id
+    if not item.brought_by_id and item.appointment_booked_by_id:
+        item.brought_by_id = item.appointment_booked_by_id
     if item.pool_intake and not item.brought_by_id and item.created_by and item.created_by.role == UserRole.OPERATOR:
         item.brought_by_id = item.created_by_id
     if item.brought_by_id:
@@ -1940,6 +2029,7 @@ def rebook_visit(
     item.appointment_time = payload.appointment_time
     item.appointment_note = payload.appointment_note
     item.appointment_confirmed_at = None
+    item.appointment_booked_by_id = user.id if user.role == UserRole.OPERATOR else None
     _remember_operator(item, user)
     if item.pool_intake and item.assigned_manager_id != manager.id:
         _move_pool_lead(db, user, item, manager)
@@ -1948,6 +2038,7 @@ def rebook_visit(
     item.lead_status = LeadStatus.IN_PROGRESS
     item.next_call_at = None
     item.next_call_time = None
+    _pin_visit(db, item)
     db.commit()
     return get_organization_questionnaire(db, questionnaire_id=item.id, user=user)
 
@@ -2126,7 +2217,7 @@ def update_questionnaire(
     questionnaire_id: UUID,
     payload: QuestionnaireUpdate,
 ) -> ClientQuestionnaire:
-    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user, for_update=True)
     if user.role == UserRole.AGENT:
         if item.lead_status == LeadStatus.CONVERTED:
             raise HTTPException(
@@ -2138,6 +2229,16 @@ def update_questionnaire(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Телефон клиента меняет офис — напишите куратору в комментариях",
             )
+    if not phones_equivalent(item.phone, payload.phone):
+        if not phone_has_minimum_digits(payload.phone):
+            raise HTTPException(422, INCOMPLETE_PHONE_MESSAGE)
+        existing = find_existing_questionnaire_by_phone(
+            db, organization_id=user.organization_id, phone=payload.phone, exclude_id=item.id,
+        )
+        if existing is not None:
+            raise HTTPException(409, duplicate_questionnaire_payload(existing, user))
+        log_audit(db, user=user, entity_type="client_questionnaire", entity_id=item.id,
+                  action=AuditAction.UPDATE, field_name="phone", old_value=item.phone, new_value=payload.phone)
     old_name = item.full_name
     old_appointment = item.appointment_at
     old_time = item.appointment_time
@@ -2172,9 +2273,9 @@ def update_questionnaire(
     item.weapon_details = payload.weapon_details
     item.notes = payload.notes
     item.filled_date = payload.filled_date
-    _set_visit_fields(item, payload)
-    if old_appointment != item.appointment_at or old_time != item.appointment_time:
-        item.appointment_confirmed_at = None
+    if "appointment_at" in payload.model_fields_set:
+        _set_visit_fields(item, payload, user)
+    _pin_visit(db, item)
     item.debts = [row.model_dump(mode="json") for row in payload.debts]
     if payload.assets is not None:
         item.assets = [row.model_dump(mode="json") for row in payload.assets]
@@ -2426,14 +2527,13 @@ def log_questionnaire_call(
             comment=payload.comment,
         )
     )
-    item.call_attempts = (item.call_attempts or 0) + 1
-    item.last_call_at = now
+    _count_call(item, payload.outcome, now)
 
     if (
         payload.outcome == LeadCallOutcome.NO_ANSWER
         and item.appointment_at is None
         and item.lead_status in _OPEN_VISIT_STATUSES
-        and item.call_attempts >= MAX_NO_ANSWER
+        and item.no_answer_streak >= MAX_NO_ANSWER
     ):
         item.lead_status = LeadStatus.UNQUALIFIED
         item.unqualified_reason = NO_ANSWER_LIMIT_REASON
@@ -2508,8 +2608,7 @@ def mark_questionnaire_unqualified(
     item.unqualified_at = datetime.now(timezone.utc)
     item.unqualified_by_id = user.id
     item.next_call_at = None
-    item.appointment_at = item.appointment_time = None
-    item.appointment_note = None
+    _clear_visit_fields(item)
     log_audit(
         db,
         user=user,
@@ -2530,7 +2629,7 @@ def set_questionnaire_appointment(
     payload: QuestionnaireAppointmentRequest,
 ) -> ClientQuestionnaire:
     """Запись на приём / сброс — напоминание менеджеру в день визита."""
-    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user)
+    item = get_organization_questionnaire(db, questionnaire_id=questionnaire_id, user=user, for_update=True)
     _ensure_lead_open(item)
     if item.lead_status == LeadStatus.UNQUALIFIED:
         raise HTTPException(
@@ -2550,9 +2649,8 @@ def set_questionnaire_appointment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="После неявки дату меняет перезапись",
         )
-    _set_visit_fields(item, payload)
-    if item.appointment_at != old_appointment or old_time != item.appointment_time:
-        item.appointment_confirmed_at = None
+    _set_visit_fields(item, payload, user)
+    _pin_visit(db, item)
     if item.appointment_at and item.lead_status == LeadStatus.NEW:
         item.lead_status = LeadStatus.IN_PROGRESS
     if item.appointment_at is not None and (item.appointment_at != old_appointment or old_time != item.appointment_time):
@@ -2597,6 +2695,7 @@ def _clear_visit_fields(item: ClientQuestionnaire) -> None:
     item.appointment_at = item.appointment_time = None
     item.appointment_note = None
     item.appointment_confirmed_at = None
+    item.appointment_booked_by_id = None
 
 
 def _stage_manager_id(db: Session, user: User, item: ClientQuestionnaire) -> UUID:
@@ -2674,6 +2773,7 @@ def move_desk_lead(db: Session, user: User, questionnaire_id: UUID, payload: Des
     item.appointment_time = payload.time if visit else None
     if not visit or visit_changed:
         item.appointment_confirmed_at = None
+        item.appointment_booked_by_id = user.id if visit and user.role == UserRole.OPERATOR else None
     item.next_call_at = None if visit else payload.day
     item.next_call_time = None if visit else payload.time
     _remember_operator(item, user)
@@ -2681,6 +2781,7 @@ def move_desk_lead(db: Session, user: User, questionnaire_id: UUID, payload: Des
         item.followup_requested_at = datetime.now(timezone.utc)
     if visit and visit_changed:
         _notify_assigned_manager_about_appointment(db, item, user)
+    _pin_visit(db, item)
     log_audit(
         db, user=user, entity_type="client_questionnaire", entity_id=item.id,
         action=AuditAction.UPDATE, field_name="kanban_stage", old_value=old,
@@ -2742,12 +2843,14 @@ def move_questionnaire_stage(
         manager_id = _stage_manager_id(db, user, item)
         item.assigned_manager_id = manager_id
         item.appointment_at = tomorrow
+        item.appointment_booked_by_id = user.id if user.role == UserRole.OPERATOR else None
         item.appointment_time = None
         item.appointment_note = None
         item.appointment_confirmed_at = None
         item.next_call_at = None
         item.lead_status = LeadStatus.IN_PROGRESS
         _remember_operator(item, user)
+        _pin_visit(db, item)
     elif stage == "lost":
         item.lead_status = LeadStatus.UNQUALIFIED
         item.unqualified_reason = STAGE_UNQUALIFY_REASON
@@ -3088,6 +3191,7 @@ def to_questionnaire_brief(item: ClientQuestionnaire, *, pool_list: bool = False
         appointment_confirmed_at=item.appointment_confirmed_at,
         showed_at=item.showed_at,
         no_show_count=item.no_show_count or 0,
+        desk_owner_id=item.desk_owner_id,
         followup_by_id=item.followup_by_id,
         brought_by_id=item.brought_by_id,
         followup_requested_at=item.followup_requested_at,

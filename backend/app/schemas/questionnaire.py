@@ -296,6 +296,11 @@ class DeskLeadCreate(BaseModel):
         return self
 
 
+class DeskLeadClaim(BaseModel):
+    phone: str = Field(min_length=1, max_length=32)
+    comment: str = Field(default="", max_length=4000)
+
+
 class DeskLeadUpdate(BaseModel):
     phone: str = Field(max_length=32)
     full_name: str = Field(default="", max_length=255)
@@ -434,6 +439,7 @@ class QuestionnaireBrief(BaseModel):
     appointment_confirmed_at: datetime | None = None
     showed_at: datetime | None = None
     no_show_count: int = 0
+    desk_owner_id: UUID | None = None
     followup_by_id: UUID | None = None
     brought_by_id: UUID | None = None
     followup_requested_at: datetime | None = None

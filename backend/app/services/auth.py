@@ -1,8 +1,9 @@
+import re
 from uuid import UUID
 
 from fastapi import HTTPException, status
 from jose import JWTError
-from sqlalchemy import or_, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.security import (
@@ -16,20 +17,35 @@ from app.core.security import (
 from app.models.enums import OrganizationType
 from app.models.user import User
 from app.schemas.auth import TokenResponse
+from app.services.accounts import parse_login
 
-def get_user_by_login(db: Session, login: str, *, include_inactive: bool = False) -> User | None:
-    normalized_login = login.strip()
-    stmt = (
-        select(User)
-        .options(joinedload(User.organization))
-        .where(
-            or_(User.email == normalized_login, User.phone == normalized_login),
-            User.organization.has(organization_type=OrganizationType.BANKRUPTCY),
-        )
+
+def users_by_login(login: str, *, include_inactive: bool = False) -> Select[tuple[User]]:
+    """Поиск при входе и восстановлении должен одинаково понимать телефон и email."""
+    value = login.strip()
+    email, phone = parse_login(value)
+    if email:
+        match = func.lower(func.trim(User.email)) == email
+    elif phone and re.fullmatch(r"[+0-9 ()-]+", value):
+        stored = User.phone
+        for separator in " ()-":
+            stored = func.replace(stored, separator, "")
+        match = stored.in_([phone, phone[1:], phone[2:], "8" + phone[2:]])
+    else:
+        match = or_(User.email == value, User.phone == value)
+    stmt = select(User).where(
+        match, User.deleted_at.is_(None),
+        User.organization.has(organization_type=OrganizationType.BANKRUPTCY),
     )
     if not include_inactive:
         stmt = stmt.where(User.is_active.is_(True))
-    return db.scalars(stmt).unique().first()
+    return stmt
+
+
+def get_user_by_login(db: Session, login: str, *, include_inactive: bool = False) -> User | None:
+    stmt = users_by_login(login, include_inactive=include_inactive).options(joinedload(User.organization))
+    matches = db.scalars(stmt.limit(2)).all()
+    return matches[0] if len(matches) == 1 else None
 
 
 def authenticate_user(db: Session, login: str, password: str) -> User | None:

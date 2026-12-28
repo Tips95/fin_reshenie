@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@/modules/auth/AuthProvider";
+import { notifyLeadChange } from "./useLeadPool";
+import { LeadComments } from "./LeadComments";
 
 import { BackLink, Button, FormField, Input, PhoneInput, Select } from "@/components/ui";
 import { ApiRequestError, getDuplicateQuestionnaireId, questionnairesApi } from "@/lib/api-client";
@@ -37,8 +40,65 @@ function emptyDraft() {
   };
 }
 
-export function CallDeskForm() {
+export type DeskMatch = {
+  id: string;
+  phone: string;
+  message: string;
+  manager: string;
+  canOpen: boolean;
+  canClaim: boolean;
+};
+
+export function deskMatch(error: unknown, phone: string): DeskMatch | null {
+  if (!(error instanceof ApiRequestError)) return null;
+  const detail = error.detail;
+  if (!detail || typeof detail !== "object" || !("code" in detail) || detail.code !== "duplicate_questionnaire") return null;
+  const openId = getDuplicateQuestionnaireId(error);
+  const claimId = "desk_claim_id" in detail && typeof detail.desk_claim_id === "string" ? detail.desk_claim_id : null;
+  const id = claimId || openId;
+  if (!id) return null;
+  return {
+    id, phone, message: error.message, canOpen: Boolean(openId), canClaim: Boolean(claimId),
+    manager: "manager_name" in detail && typeof detail.manager_name === "string" ? detail.manager_name : "",
+  };
+}
+
+export function DeskDuplicate({ match, note }: { match: DeskMatch; note: string }) {
   const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const path = "/questionnaires/" + match.id;
+  async function claim() {
+    setBusy(true);
+    setError("");
+    try {
+      await questionnairesApi.claimDesk(match.id, match.phone, note.trim());
+      notifyLeadChange();
+      router.push(path);
+    } catch (reason) {
+      setError(reason instanceof ApiRequestError ? reason.message : "Не удалось закрепить лид");
+      setBusy(false);
+    }
+  }
+  return (
+    <section role="status" className="space-y-2 rounded-xl border border-brand-200 bg-brand-50 p-4 text-sm">
+      <p className="font-semibold">{match.message}</p>
+      {match.manager && <p>Менеджер · {match.manager}</p>}
+      {match.canClaim && <p>Лид появится в «Моих лидах». Менеджер и запись на приём сохранятся.
+        {note.trim() && " Текст обращения добавится в комментарии."} Остальные данные можно изменить в карточке.</p>}
+      {error && <p className="text-danger">{error}</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        {match.canClaim && <Button type="button" disabled={busy} onClick={() => void claim()}>
+          {busy ? "Сохраняем…" : "Взять в мои лиды"}
+        </Button>}
+        {match.canOpen && <Link className="link-brand" href={path}>Открыть карточку</Link>}
+      </div>
+    </section>
+  );
+}
+
+export function CallDeskForm() {
+  const [duplicate, setDuplicate] = useState<DeskMatch | null>(null);
   const [draft, setDraft] = useState(emptyDraft);
   const [managers, setManagers] = useState<LeadManagerOption[]>([]);
   const [saving, setSaving] = useState(false);
@@ -53,6 +113,7 @@ export function CallDeskForm() {
   }, []);
 
   function patch(partial: Partial<ReturnType<typeof emptyDraft>>) {
+    if (partial.phone !== undefined) setDuplicate(null);
     setDraft((prev) => ({ ...prev, ...partial }));
   }
 
@@ -86,6 +147,7 @@ export function CallDeskForm() {
 
     setSaving(true);
     setError(null);
+    setDuplicate(null);
     try {
       const created = await questionnairesApi.createDesk({
         phone,
@@ -111,14 +173,9 @@ export function CallDeskForm() {
       });
       setDraft(emptyDraft());
     } catch (err) {
-      const existingId = getDuplicateQuestionnaireId(err);
-      if (existingId) {
-        setError(
-          err instanceof ApiRequestError
-            ? err.message
-            : "Этот номер уже есть в воронке",
-        );
-        router.push(`/questionnaires/${existingId}`);
+      const match = deskMatch(err, phone);
+      if (match) {
+        setDuplicate(match);
         return;
       }
       setError(err instanceof ApiRequestError ? err.message : "Не удалось сохранить звонок");
@@ -139,6 +196,8 @@ export function CallDeskForm() {
         </div>
       ) : null}
       {error ? <p className="alert-danger">{error}</p> : null}
+      {duplicate && duplicate.phone === draft.phone.trim() &&
+        <DeskDuplicate match={duplicate} note={draft.situation} />}
 
       <form
         className="space-y-4 rounded-xl border border-border bg-surface p-4 shadow-card sm:p-5"
@@ -285,12 +344,15 @@ export function CallDeskCard({
   onUpdated: (next: Questionnaire) => void;
   onError: (message: string) => void;
 }) {
+  const { user } = useAuth();
+  const [duplicate, setDuplicate] = useState<DeskMatch | null>(null);
   const [fullName, setFullName] = useState(item.full_name);
   const [phone, setPhone] = useState(item.phone);
   const [situation, setSituation] = useState(item.notes || "");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    setDuplicate(null);
     setFullName(item.full_name);
     setPhone(item.phone);
     setSituation(item.notes || "");
@@ -311,7 +373,9 @@ export function CallDeskCard({
         }),
       );
     } catch (error) {
-      onError(error instanceof ApiRequestError ? error.message : "Не удалось сохранить");
+      const match = deskMatch(error, phone);
+      if (match) setDuplicate(match);
+      else onError(error instanceof ApiRequestError ? error.message : "Не удалось сохранить");
     } finally {
       setSaving(false);
     }
@@ -320,6 +384,8 @@ export function CallDeskCard({
   return (
     <section className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-card sm:p-5">
       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Карточка звонка</p>
+      {user?.role === "operator" && item.desk_owner_id === user.id &&
+        <p className="text-sm font-medium text-brand-700">У вас на сопровождении · Мои лиды</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <FormField label="Телефон">
           <PhoneInput value={phone} onValueChange={setPhone} />
@@ -339,6 +405,9 @@ export function CallDeskCard({
       <Button type="button" size="sm" disabled={saving} onClick={() => void save()}>
         {saving ? "Сохранение..." : "Сохранить"}
       </Button>
+      {duplicate && duplicate.phone === phone && <DeskDuplicate match={duplicate} note="" />}
+      {user?.role === "operator" &&
+        <LeadComments item={item} agentMode={false} onUpdated={onUpdated} onError={onError} />}
     </section>
   );
 }
