@@ -1,8 +1,10 @@
 from collections.abc import Generator
 import ipaddress
+import json
 import logging
 import os
 import socket
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -20,6 +22,7 @@ logger = logging.getLogger(__name__)
 # зависеть от DNS, если Timeweb или резолвер контейнера на секунду
 # ответили «имени нет».
 _HOSTADDR_TTL_SECONDS = 600.0
+_MAX_FALLBACK_AGE = 3600.0
 _DNS_ATTEMPTS = 3
 _DNS_RETRY_DELAY_SECONDS = 0.25
 
@@ -86,7 +89,9 @@ class _HostAddressCache:
     def get_stale(self, host: str) -> str | None:
         with self._lock:
             entry = self._entries.get(host)
-            return None if entry is None else entry[0]
+            if entry is None or time.monotonic() - entry[1] > _MAX_FALLBACK_AGE:
+                return None
+            return entry[0]
 
     def store(self, host: str, ip: str) -> None:
         with self._lock:
@@ -156,6 +161,50 @@ def resolve_hostaddr(
     return None
 
 
+def _verified_address(host: str) -> str | None:
+    """Only use a recent, successful connection for this exact host after DNS fails."""
+    filename = os.getenv("DB_HOST_CACHE_FILE")
+    if not filename:
+        return None
+    try:
+        record = json.loads(Path(filename).read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("host") != host:
+            return None
+        age = time.time() - float(record["at"])
+        if 0 <= age < _MAX_FALLBACK_AGE and isinstance(record["ip"], str):
+            return str(ipaddress.ip_address(record["ip"]))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return None
+
+
+def _remember_connected_address(dbapi_connection, conn_rec) -> None:
+    # SQLAlchemy emits connect only after the driver has connected successfully.
+    address = conn_rec.info.pop("resolved_db_address", None)
+    filename = os.getenv("DB_HOST_CACHE_FILE")
+    if not filename or not address:
+        return
+    host, ip = address
+    if _postgres_hostaddr_cache.get_fresh(host) != ip:
+        return  # Do not extend the lifetime of an emergency fallback.
+    temp_path = None
+    try:
+        target = Path(filename)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False,
+        ) as out:
+            temp_path = Path(out.name)
+            json.dump({"host": host, "ip": ip, "at": time.time()}, out)
+        temp_path.replace(target)
+    except OSError:
+        logger.warning("Cannot persist the database host cache. Continuing with in-memory DNS.")
+        if temp_path:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def pin_resolved_hostaddr(dialect, conn_rec, cargs, cparams) -> None:
     """Подставляет hostaddr, чтобы psycopg2 не резолвил имя на каждом connect.
 
@@ -163,11 +212,18 @@ def pin_resolved_hostaddr(dialect, conn_rec, cargs, cparams) -> None:
     а TCP идёт на IP. sslmode=require имя сертификата не проверяет.
     """
     host = cparams.get("host")
-    if not isinstance(host, str) or not host or _is_ip_literal(host):
+    if (not isinstance(host, str) or not host or _is_ip_literal(host)
+            or host.startswith("/") or "," in host or cparams.get("hostaddr")):
         return None
     ip = resolve_hostaddr(host)
+    if ip is None:
+        ip = _verified_address(host)
+        if ip:
+            logger.warning("Database DNS is unavailable. Using the last verified address for this host.")
     if ip:
         cparams["hostaddr"] = ip
+        if conn_rec is not None:
+            conn_rec.info["resolved_db_address"] = (host, ip)
     return None
 
 
@@ -190,7 +246,8 @@ if database_url.startswith("postgresql"):
 
 engine = create_engine(database_url, **engine_kwargs)
 if database_url.startswith("postgresql"):
-    event.listens_for(engine, "do_connect")(pin_resolved_hostaddr)
+    event.listen(engine, "do_connect", pin_resolved_hostaddr)
+    event.listen(engine, "connect", _remember_connected_address)
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
 

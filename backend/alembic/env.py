@@ -1,10 +1,8 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import create_engine, pool
 
-from app.core.config import settings
-from app.core.database import build_connect_args, sanitize_database_url
+from app.core.database import database_url, engine
 from app.models import Base
 import app.models  # noqa: F401 — регистрация всех моделей в metadata
 
@@ -14,7 +12,6 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
-database_url = sanitize_database_url(settings.DATABASE_URL)
 
 
 def run_migrations_offline() -> None:
@@ -31,13 +28,8 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    connectable = create_engine(
-        database_url,
-        poolclass=pool.NullPool,
-        connect_args=build_connect_args(settings.DATABASE_URL),
-    )
-
-    with connectable.connect() as connection:
+    # Use the same DNS retry and hostaddr handling as the API and preflight.
+    with engine.connect() as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,

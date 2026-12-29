@@ -1,7 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
@@ -77,6 +78,17 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix=settings.API_PREFIX)
+
+
+@app.get("/api/ready")
+def readiness_check() -> dict[str, str]:
+    from app.core.db_startup import check_database
+
+    try:
+        check_database()
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database unavailable") from None
+    return {"status": "ok", "database": "ok"}
 
 
 @app.get("/api/health")
