@@ -66,10 +66,12 @@ jobs:
           python -m alembic upgrade head
           python -m alembic current --check-heads
       - name: Restore rehearsal on disposable synthetic data
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           python -m scripts.restore_check seed
-          pg_dump -Fc -f "$RUNNER_TEMP/check.dump" release_check
-          createdb restore_check
-          pg_restore --exit-on-error --no-owner -d restore_check "$RUNNER_TEMP/check.dump"
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -f /tmp/check.dump release_check
+          docker exec "$PG_CONTAINER" createdb -U postgres restore_check
+          docker exec "$PG_CONTAINER" pg_restore -U postgres --exit-on-error --no-owner -d restore_check /tmp/check.dump
           DATABASE_URL="${DATABASE_URL%/*}/restore_check" python -m scripts.restore_check verify
       - run: python -m pytest -q --tb=short
