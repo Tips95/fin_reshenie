@@ -17,6 +17,7 @@ from app.schemas.mandatory_payment import (
 )
 from app.services.access import ensure_client_read_access, ensure_client_write_access
 from app.services.audit import log_audit
+from app.services.bankruptcy import on_payment_change
 from app.services.cash_day import notify_cash_correction
 from app.services.installment_schedule import lock_finances
 from app.services.mandatory_payments import (
@@ -80,6 +81,7 @@ def update_mandatory_payment(
     ensure_client_write_access(db, current_user, client_id)
     lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
+    was_paid = item.fully_paid
     updates = payload.model_dump(exclude_unset=True)
 
     if "planned_amount" in updates and updates["planned_amount"] is not None:
@@ -111,6 +113,7 @@ def update_mandatory_payment(
 
     if db.is_modified(item) and updates.keys() & {"is_applicable", "comment"}:
         notify_cash_correction(db, current_user, item.paid_date, *(r.payment_date for r in item.payment_records))
+    on_payment_change(db, current_user, item, was_paid)
     db.commit()
     db.refresh(item, attribute_names=["payment_records"])
     return _to_mandatory_response(item)
@@ -149,6 +152,7 @@ def record_mandatory_payment(
             detail="Сумма превышает остаток по обязательному платежу",
         )
 
+    was_paid = item.fully_paid
     record = apply_mandatory_payment(db, item, payload.amount, payload.payment_date)
     db.flush()
     log_audit(db, user=current_user, entity_type="mandatory_payment_record", entity_id=record.id,
@@ -166,6 +170,7 @@ def record_mandatory_payment(
         field_name="paid_amount",
         new_value=item.paid_amount,
     )
+    on_payment_change(db, current_user, item, was_paid)
     db.commit()
     db.refresh(item, attribute_names=["payment_records"])
     return _to_mandatory_response(item)
@@ -186,6 +191,7 @@ def update_mandatory_payment_record(
     ensure_client_write_access(db, current_user, client_id)
     lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
+    was_paid = item.fully_paid
     previous_day = next((r.payment_date for r in item.payment_records if r.id == record_id), None)
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
@@ -219,6 +225,7 @@ def update_mandatory_payment_record(
             field_name=field_name,
             new_value=new_value,
         )
+    on_payment_change(db, current_user, item, was_paid)
     db.commit()
     db.refresh(item, attribute_names=["payment_records"])
     return _to_mandatory_response(item)
@@ -238,6 +245,7 @@ def remove_mandatory_payment_record(
     ensure_client_write_access(db, current_user, client_id)
     lock_finances(db, client_id)
     item = _get_mandatory_payment(db, client_id=client_id, payment_id=payment_id)
+    was_paid = item.fully_paid
     previous_day = next((r.payment_date for r in item.payment_records if r.id == record_id), None)
     try:
         delete_mandatory_payment_record(db, item, record_id)
@@ -254,6 +262,7 @@ def remove_mandatory_payment_record(
         action=AuditAction.DELETE,
     )
     notify_cash_correction(db, current_user, previous_day)
+    on_payment_change(db, current_user, item, was_paid)
     db.commit()
     db.refresh(item, attribute_names=["payment_records"])
     return _to_mandatory_response(item)

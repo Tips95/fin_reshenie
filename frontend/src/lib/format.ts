@@ -146,6 +146,15 @@ export function auditFieldLabel(fieldName: string | null | undefined): string {
     promised_pay_date: "Обещанная оплата",
     total_amount: "Сумма договора",
     from_tier: "График по тарифу",
+    bankruptcy_handoff: "Передача дела",
+    bankruptcy_documents: "Запрос документов отправлен",
+    bankruptcy_accepted: "Сведения приняты",
+    bankruptcy_recognized: "Признан банкротом",
+    bankruptcy_manager_notice: "Менеджер уведомлён о признании",
+    bankruptcy_notice_pending: "Уведомление ждёт назначения менеджера",
+    bankruptcy_reversed: "Отметка о признании отменена",
+    bankruptcy_client_notified: "Клиент уведомлён о признании банкротом",
+    bankruptcy_contact_reassigned: "Поручение снято при смене менеджера",
   };
   return labels[fieldName] ?? fieldName;
 }
@@ -170,7 +179,8 @@ export function statusLabel(status: string): string {
     manager: "Менеджер",
     head_manager: "Начальник отдела",
     call_center: "Сбор документов",
-    executor: "Исполнитель",
+    executor: "Исполнитель по гражданским делам",
+    bankruptcy_executor: "Исполнитель по банкротству",
     agent: "Удалённый менеджер",
     collector: "Коллектор",
     operator: "Колл-центр",
@@ -248,7 +258,7 @@ export function documentCollectionStatusLabel(status: string): string {
 export function procedureStageLabel(stage: string): string {
   const labels: Record<string, string> = {
     contract_signed: "Договор заключён",
-    deposit: "Заявление подано в суд",
+    deposit: "Папка у исполнителей",
     financial_management: "Признан банкротом",
     court: "Рассмотрение в суде",
     completed: "Дело завершено",

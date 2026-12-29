@@ -4,6 +4,7 @@ export type UserRole =
   | "head_manager"
   | "call_center"
   | "executor"
+  | "bankruptcy_executor"
   | "agent"
   | "collector"
   | "operator";
@@ -52,6 +53,62 @@ export type ExpenseGroup = "salary_project" | "production";
 export type MandatoryPaymentType = "deposit" | "financial_management" | "court_fee";
 
 export type MandatoryPaymentStatus = "pending" | "paid" | "partial" | "not_applicable";
+
+export interface BankruptcyClient {
+  id: string;
+  full_name: string;
+  contract_number: string | null;
+  contract_date: string;
+  deposit_date: string | null;
+  recognized: boolean;
+  manager_notice_pending: boolean;
+  total_requests: number;
+  pending_requests: number;
+}
+
+export interface BankruptcyRequest {
+  id: string;
+  comment: string;
+  author: string;
+  created_at: string;
+  accepted_at: string | null;
+  accepted_by: string | null;
+}
+
+interface RecognitionCase {
+  client_id: string;
+  full_name: string;
+  contract_number: string | null;
+  contract_date: string;
+  created_at: string;
+}
+
+export interface PendingContact extends RecognitionCase {
+  contact_id: string;
+  phone: string;
+}
+
+export type ContactFilter = "all" | "pending" | "confirmed" | "unassigned";
+
+export interface ContactReport {
+  total: number;
+  pending: number;
+  confirmed: number;
+  unassigned: number;
+  items: Array<RecognitionCase & {
+    manager_name: string | null;
+    manager_active: boolean;
+    client_notified_at: string | null;
+    archived: boolean;
+  }>;
+}
+
+export interface PendingBankruptcyRequest extends BankruptcyRequest {
+  full_name: string;
+  contract_number: string | null;
+  contract_date: string;
+  total_pending: number;
+}
 
 export type AuditAction = "create" | "update" | "delete";
 
@@ -128,6 +185,7 @@ export type FolderStatus = "collecting" | "handed" | "problem";
 
 export interface Client {
   folder_status?: FolderStatus | null;
+  folder_with_executors?: boolean;
   folder_note?: string | null;
   folder_author?: string | null;
   folder_updated_at?: string | null;

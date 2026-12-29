@@ -10,19 +10,24 @@ import { APP_CREATOR } from "@/lib/brand";
 import { statusLabel } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import {
+  canViewBankruptcy,
   canUseCivilCases,
   canUseQuestionnaires,
   canWorkOverdues,
   getOrganizationFeatures,
   isAgentPath,
+  isBankruptcyExecutor,
   isCallOperator,
   isCivilExecutor,
   isCollectionStaff,
+  isContractStaffRole,
   isCollector,
   isRemoteAgent,
 } from "@/lib/organization-features";
 import { AgentOnboarding, startAgentTour } from "@/modules/agents/AgentOnboarding";
 import { NotificationBell } from "@/modules/notifications/NotificationBell";
+import { DocumentRequestAlert } from "@/modules/bankruptcy/DocumentRequestAlert";
+import { ClientContactAlert } from "@/modules/bankruptcy/ClientContactAlert";
 import { GlobalSearch } from "@/modules/workspace/GlobalSearch";
 import { LeadArrivalAlert } from "@/modules/questionnaires/LeadArrivalAlert";
 import { LeadPushBanner } from "@/modules/questionnaires/LeadPushBanner";
@@ -80,6 +85,12 @@ const navItems = [
     shortLabel: "Сбор",
     feature: "document_collection" as const,
     hideFor: ["collector"],
+  },
+  {
+    href: "/bankruptcy",
+    label: "Банкротство",
+    icon: "folder",
+    shortLabel: "Дела",
   },
   {
     href: "/civil-cases",
@@ -145,7 +156,7 @@ const navItems = [
 
 const navGroups: { label: string; icon: IconName; links: string[] }[] = [
   { label: "Продажи", icon: "chart", links: ["/leads", "/questionnaires", "/agents"] },
-  { label: "Клиенты и дела", icon: "users", links: ["/clients/contracts", "/clients/collection", "/civil-cases"] },
+  { label: "Клиенты и дела", icon: "users", links: ["/clients/contracts", "/clients/collection", "/bankruptcy", "/civil-cases"] },
   { label: "Финансы", icon: "wallet", links: ["/overdues", "/expenses"] },
   { label: "Аналитика", icon: "pie", links: ["/analytics", "/questionnaires/stats"] },
   { label: "Управление", icon: "settings", links: ["/users", "/pricing", "/audit", "/settings"] },
@@ -165,6 +176,7 @@ function pageTitle(pathname: string): string {
   if (pathname.startsWith("/questionnaires/stats")) return "Статистика лидов";
   if (pathname.startsWith("/questionnaires")) return "Анкеты и визиты";
   if (pathname.startsWith("/civil-cases")) return "Гражданские дела";
+  if (pathname === "/bankruptcy") return "Банкротство";
   if (pathname.startsWith("/clients/collection")) return "Сбор документов";
   if (pathname.startsWith("/clients/contracts")) return "Договоры";
   if (pathname.startsWith("/clients/")) return "Карточка клиента";
@@ -205,6 +217,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const visibleNav = navItems
     .filter((item) => {
+      if (item.href === "/bankruptcy") return canViewBankruptcy(user);
+      if (isBankruptcyExecutor(user)) return false;
       if (isCivilExecutor(user)) return item.href === "/civil-cases";
       if (isCallOperator(user)) return item.href === "/questionnaires";
       if (isRemoteAgent(user)) return isAgentPath(item.href);
@@ -248,7 +262,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const mobilePrimary = (
-    isCivilExecutor(user)
+    isBankruptcyExecutor(user)
+      ? ["/bankruptcy"]
+      : isCivilExecutor(user)
       ? ["/civil-cases"]
       : isRemoteAgent(user)
         ? ["/agent", "/questionnaires", "/agent/chat", "/agent/price"]
@@ -257,7 +273,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         : isCollector(user)
           ? ["/", "/overdues", "/clients/contracts"]
           : isCollectionStaff(user)
-            ? ["/questionnaires", "/clients/collection", "/clients/contracts"]
+            ? ["/questionnaires", "/clients/collection", "/clients/contracts", "/bankruptcy"]
             : canWorkOverdues(user)
               ? ["/", "/leads", "/overdues", "/clients/contracts"]
               : ["/", "/questionnaires", "/questionnaires/stats", "/clients/contracts"]
@@ -333,8 +349,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               {user && (
                 <div className="flex shrink-0 items-center gap-2 lg:flex-1 lg:gap-4">
-                  {!isRemoteAgent(user) && <GlobalSearch />}
-                  <div className="lg:ml-auto"><NotificationBell /></div>
+                  {!isRemoteAgent(user) && !isBankruptcyExecutor(user) && <GlobalSearch />}
+                  <div className="lg:ml-auto">{!isBankruptcyExecutor(user) && <NotificationBell />}</div>
                   <span className="hidden h-9 w-9 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-800 lg:flex">
                     {user.full_name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase()}
                   </span>
@@ -380,6 +396,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </div>
       <LeadArrivalAlert />
+      {user && isCollectionStaff(user) && <DocumentRequestAlert key={user.id} />}
+      {user && isContractStaffRole(user.role) && <ClientContactAlert key={user.id} />}
     </div>
   );
 }

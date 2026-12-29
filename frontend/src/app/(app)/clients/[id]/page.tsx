@@ -279,6 +279,7 @@ function scheduleMonthLabel(
 }
 
 function mandatoryTypeHint(type: string): string {
+  if (type === "deposit") return "После полной оплаты клиент появится у исполнителей по банкротству";
   if (type === "court_fee") return "Включите, если пошлина нужна, и укажите сумму";
   return "Укажите плановую сумму вручную";
 }
@@ -727,14 +728,16 @@ export default function ClientDetailPage() {
 
     setMandatoryPayingId(item.id);
     try {
-      await mandatoryPaymentsApi.record(client.id, item.id, {
+      const updated = await mandatoryPaymentsApi.record(client.id, item.id, {
         amount: amount.toFixed(2),
         payment_date: mandatoryPayForm.payment_date,
         comment: statusLabel(item.payment_type),
       });
       setMandatoryPayForm(null);
       await refreshClient();
-      showToast("Обязательный платёж записан");
+      showToast(updated.payment_type === "deposit" && updated.status === "paid"
+        ? "Депозит оплачен полностью"
+        : "Обязательный платёж записан");
     } catch (error) {
       showToast(
         error instanceof ApiRequestError ? error.message : "Не удалось записать платёж",
@@ -1458,7 +1461,7 @@ export default function ClientDetailPage() {
 
   const PROCEDURE_OPTIONS: Array<{ value: ProcedureStage; label: string }> = [
     { value: "contract_signed", label: "Договор заключён" },
-    { value: "deposit", label: "Заявление подано в суд" },
+    { value: "deposit", label: "Папка у исполнителей" },
     { value: "court", label: "Рассмотрение в суде" },
     { value: "financial_management", label: "Признан банкротом" },
     { value: "completed", label: "Дело завершено" },

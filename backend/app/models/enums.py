@@ -16,6 +16,7 @@ class UserRole(str, enum.Enum):
     # Роль товарной рассрочки: в командах не выдаётся, только читается из базы.
     INVESTOR = "investor"
     EXECUTOR = "executor"
+    BANKRUPTCY_EXECUTOR = "bankruptcy_executor"
     # Удалённый менеджер: заводит лидов и приглашает в офис, договор заключает штат.
     AGENT = "agent"
     # Коллектор: просрочки, заметки, результат звонка и дата обещанной оплаты.

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_any_authenticated
+from app.api.deps import require_notification_user
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.notification import (
@@ -35,7 +35,7 @@ def _sync_reminders(db: Session, user: User) -> None:
 @router.get("", response_model=NotificationList)
 def get_notifications(
     limit: int = Query(LIST_LIMIT, ge=1, le=100),
-    current_user: User = Depends(require_any_authenticated),
+    current_user: User = Depends(require_notification_user),
     db: Session = Depends(get_db),
 ) -> NotificationList:
     _sync_reminders(db, current_user)
@@ -44,7 +44,7 @@ def get_notifications(
 
 @router.get("/unread-count", response_model=NotificationUnreadCount, response_model_exclude_none=True)
 def get_unread_count(
-    current_user: User = Depends(require_any_authenticated),
+    current_user: User = Depends(require_notification_user),
     db: Session = Depends(get_db),
     preview: bool = False,
 ) -> NotificationUnreadCount:
@@ -59,7 +59,7 @@ def get_unread_count(
 @router.post("/read", response_model=NotificationUnreadCount, response_model_exclude_none=True)
 def post_read(
     payload: NotificationReadRequest,
-    current_user: User = Depends(require_any_authenticated),
+    current_user: User = Depends(require_notification_user),
     db: Session = Depends(get_db),
 ) -> NotificationUnreadCount:
     return NotificationUnreadCount(

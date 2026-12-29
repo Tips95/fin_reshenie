@@ -13,10 +13,6 @@ from app.models.enums import UserRole
 from app.models.user import User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX}/auth/login")
-optional_oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl=f"{settings.API_PREFIX}/auth/login",
-    auto_error=False,
-)
 
 
 def get_current_user(
@@ -112,24 +108,14 @@ require_lead_user = require_roles(
     UserRole.OPERATOR,
 )
 require_agent = require_roles(UserRole.AGENT)
-require_any_authenticated = get_current_active_user
+require_notification_user = require_roles(*(role for role in UserRole if role != UserRole.BANKRUPTCY_EXECUTOR))
 
 
-def forbid_agents(
-    token: str | None = Depends(optional_oauth2_scheme),
-    db: Session = Depends(get_db),
-) -> None:
-    """Вешается на роутеры офиса: удалённому менеджеру доступны только лиды и кабинет.
-    Сам токен здесь не проверяется — это делают зависимости эндпоинтов."""
-    if not token:
-        return
-    try:
-        payload = decode_token(token)
-        user_id = UUID(payload["sub"])
-    except (JWTError, KeyError, ValueError):
-        return
-    role = db.scalar(select(User.role).where(User.id == user_id))
-    if role == UserRole.AGENT:
+def require_office_user(current_user: User = Depends(get_current_active_user)) -> None:
+    """Кабинеты с ограниченным доступом подключаются отдельно от офисных роутеров."""
+    if current_user.role == UserRole.BANKRUPTCY_EXECUTOR:
+        raise HTTPException(403, "Исполнителю доступен только раздел «Банкротство»")
+    if current_user.role == UserRole.AGENT:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Раздел недоступен удалённому менеджеру",

@@ -15,7 +15,7 @@ from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
 from app.services.access import apply_client_visibility_filter, clients_overdue_map
 from app.services.phone import month_bounds, normalize_phone
-from app.services.procedure import procedure_stage as effective_stage
+from app.services.procedure import folder_status, procedure_stage as effective_stage
 
 
 class ClientSortField(str, Enum):
@@ -187,14 +187,14 @@ def _build_clients_stmt(
     if collection_joined and collection_view is not None:
         if collection_view == CollectionViewFilter.ACTIVE:
             stmt = stmt.where(or_(
-                Client.folder_status == "collecting",
+                folder_status() == "collecting",
                 (Client.folder_status.is_(None)) & (Client.engagement_stage == EngagementStage.DOCUMENT_COLLECTION),
             ))
         elif collection_view in (CollectionViewFilter.HANDED, CollectionViewFilter.PROBLEM):
-            stmt = stmt.where(Client.folder_status == collection_view.value)
+            stmt = stmt.where(folder_status() == collection_view.value)
         elif collection_view == CollectionViewFilter.REVIEW:
             stmt = stmt.where(
-                Client.folder_status.is_(None),
+                folder_status().is_(None),
                 Client.engagement_stage == EngagementStage.BANKRUPTCY,
                 DocumentCollection.client_id.is_not(None),
             )

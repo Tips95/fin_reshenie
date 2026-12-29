@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import Boolean, Date, Enum, ForeignKey, Numeric, Text, UniqueConstraint
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -47,6 +48,10 @@ class ClientMandatoryPayment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
     is_applicable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @hybrid_property
+    def fully_paid(self):
+        return (self.status == MandatoryPaymentStatus.PAID) & self.is_applicable & (self.paid_amount > 0)
 
     client: Mapped["Client"] = relationship(back_populates="mandatory_payments")
     payment_records: Mapped[list["ClientMandatoryPaymentRecord"]] = relationship(

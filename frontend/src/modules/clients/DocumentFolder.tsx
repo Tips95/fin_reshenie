@@ -22,7 +22,7 @@ export function FolderSummary({ client, edit, compact = false }: {
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5 whitespace-normal text-left">
       <Badge tone={state === "problem" ? "danger" : state === "handed" ? "success" : state ? "warning" : "default"}>
-        {state ? labels[state] : "Передача не отмечена"}
+        {client.folder_with_executors && state === "handed" ? "У исполнителей" : state ? labels[state] : "Передача не отмечена"}
       </Badge>
       {client.folder_note && (
         <p className={`whitespace-pre-wrap break-words text-sm text-foreground ${compact ? "line-clamp-2 max-w-xs" : ""}`}>
@@ -70,8 +70,9 @@ export function FolderEditor({ client, close, saved }: {
           setError(err instanceof ApiRequestError ? err.message : "Не удалось сохранить папку");
         }
       }}>
+        {client.folder_with_executors && <p className="text-sm text-muted">Депозит оплачен. Папка у исполнителей по банкротству.</p>}
         <div className="flex flex-wrap gap-2">
-          {(Object.keys(labels) as FolderStatus[]).map(key => (
+          {(Object.keys(labels) as FolderStatus[]).filter(key => key !== "collecting" || !client.folder_with_executors).map(key => (
             <button type="button" key={key} aria-pressed={status === key} onClick={() => setStatus(key)}
               className={`rounded-lg border px-3 py-2 text-sm font-medium ${status !== key ? "border-border" :
                 key === "problem" ? "border-status-danger-solid bg-status-danger-bg text-status-danger-text" :

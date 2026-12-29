@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { Badge, Button, CollapsibleCard, EmptyState, LoadingState } from "@/components/ui";
 import { auditApi } from "@/lib/api-client";
-import { auditFieldLabel, statusLabel } from "@/lib/format";
+import { auditFieldLabel, formatDateTime, statusLabel } from "@/lib/format";
 import type { AuditLogEntry } from "@/lib/types";
 
 export function ClientHistory({ clientId }: { clientId: string }) {
@@ -46,7 +46,7 @@ export function ClientHistory({ clientId }: { clientId: string }) {
         <div className="space-y-3">
           {auditEntries.map((entry) => (
             <div key={entry.id} className="history-item">
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge
                     tone={
@@ -71,20 +71,14 @@ export function ClientHistory({ clientId }: { clientId: string }) {
                   )}
                 </div>
                 {entry.field_name && (
-                  <p className="mt-1 text-sm text-muted">
-                    {entry.old_value ?? "—"} → {entry.new_value ?? "—"}
+                  <p className="mt-1 whitespace-pre-wrap break-words text-sm text-muted">
+                    {entry.entity_type !== "bankruptcy" && <>{entry.old_value ?? "—"} → </>}
+                    {entry.new_value ?? "—"}
                   </p>
                 )}
                 <p className="mt-1 text-xs text-muted">
                   {entry.changed_by_name ?? "Пользователь"} ·{" "}
-                  {new Intl.DateTimeFormat("ru-RU", {
-                    day: "2-digit",
-                    month: "2-digit",
-                    year: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    timeZone: "Europe/Moscow",
-                  }).format(new Date(entry.changed_at))}
+                  {formatDateTime(entry.changed_at)} МСК
                 </p>
               </div>
             </div>

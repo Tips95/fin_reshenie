@@ -77,6 +77,7 @@ class ClientResponse(BaseModel):
     engagement_stage: EngagementStage
     procedure_stage: ProcedureStage
     manual_procedure_stage: ProcedureStage | None = None
+    folder_with_executors: bool = False
     folder_status: str | None = None
     folder_note: str | None = None
     folder_check_on: date | None = None

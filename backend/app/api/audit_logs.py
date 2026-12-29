@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_current_active_user, require_owner
 from app.core.database import get_db
 from app.models.audit_log import AuditLog
+from app.models.enums import UserRole
 from app.models.installment_plan import InstallmentPlan
 from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
@@ -46,9 +47,14 @@ def _entity_label(
     entry: AuditLog,
     *,
     schedule_months: dict[UUID, int],
+    employees: dict[UUID, str],
 ) -> str | None:
+    if entry.entity_type == "user" and entry.entity_id in employees:
+        return f"Сотрудник · {employees[entry.entity_id]}"
     if entry.entity_type == "client":
         return "Карточка клиента"
+    if entry.entity_type == "bankruptcy":
+        return "Банкротство"
     if entry.entity_type == "installment_plan":
         return "Договор / рассрочка"
     if entry.entity_type == "payment_schedule":
@@ -59,13 +65,19 @@ def _entity_label(
     return None
 
 
-def _enrich_entries(db: Session, entries: list[AuditLog]) -> list[AuditLogResponse]:
+def _enrich_entries(db: Session, entries: list[AuditLog], user: User) -> list[AuditLogResponse]:
     schedule_ids = [entry.entity_id for entry in entries if entry.entity_type == "payment_schedule"]
     schedule_months = _schedule_month_map(db, schedule_ids)
+    employee_ids = [entry.entity_id for entry in entries if entry.entity_type == "user" and entry.field_name == "role"]
+    employees = dict(db.execute(
+        select(User.id, User.full_name).where(
+            User.id.in_(employee_ids), User.organization_id == user.organization_id
+        )
+    ).all()) if employee_ids and user.role == UserRole.OWNER else {}
     return [
         _to_response(
             entry,
-            entity_label=_entity_label(entry, schedule_months=schedule_months),
+            entity_label=_entity_label(entry, schedule_months=schedule_months, employees=employees),
         )
         for entry in entries
     ]
@@ -94,6 +106,8 @@ def list_audit_logs(
         .limit(limit)
     )
 
+    if current_user.role not in (UserRole.OWNER, UserRole.CALL_CENTER):
+        stmt = stmt.where(AuditLog.entity_type != "bankruptcy")
     if client_id is not None:
         ensure_client_read_access(db, current_user, client_id)
         schedule_ids = list(
@@ -108,6 +122,7 @@ def list_audit_logs(
         )
         scopes = [
             and_(AuditLog.entity_type == "client", AuditLog.entity_id == client_id),
+            and_(AuditLog.entity_type == "bankruptcy", AuditLog.entity_id == client_id),
         ]
         if schedule_ids:
             scopes.append(
@@ -140,7 +155,7 @@ def list_audit_logs(
         stmt = stmt.where(AuditLog.changed_at <= end)
 
     entries = list(db.scalars(stmt).unique())
-    return _enrich_entries(db, entries)
+    return _enrich_entries(db, entries, current_user)
 
 
 @router.get("/recent", response_model=list[AuditLogResponse])
@@ -157,4 +172,4 @@ def list_recent_audit_logs(
         .limit(limit)
     )
     entries = list(db.scalars(stmt).unique())
-    return _enrich_entries(db, entries)
+    return _enrich_entries(db, entries, current_user)

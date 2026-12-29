@@ -19,7 +19,12 @@ def local_day_bounds(day: date) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
-def to_local_date(value: datetime) -> date:
+def as_utc(value: datetime) -> datetime:
+    """SQLite stores UTC timestamps without an offset."""
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(LOCAL_TZ).date()
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def to_local_date(value: datetime) -> date:
+    return as_utc(value).astimezone(LOCAL_TZ).date()

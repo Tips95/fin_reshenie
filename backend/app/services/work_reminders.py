@@ -17,6 +17,7 @@ from app.models.notification import Notification
 from app.models.user import User
 from app.services.access import apply_client_visibility_filter
 from app.services.funnel import sync_manager_tasks_if_needed
+from app.services.procedure import folder_status
 from app.services.workspace import visible_leads
 
 KINDS = ("due_call", "missed_visit", "work_task", "folder_check", "case_assigned")
@@ -95,7 +96,7 @@ def sync_work_reminders(db: Session, user: User) -> None:
     if user.role == UserRole.CALL_CENTER and user.organization.feature_document_collection:
         stmt = select(Client.id, Client.full_name, Client.folder_status, Client.folder_check_on,
                       Client.folder_note).where(
-            Client.status == ClientStatus.ACTIVE, Client.folder_status.in_(("collecting", "problem")),
+            Client.status == ClientStatus.ACTIVE, folder_status().in_(("collecting", "problem")),
             or_(Client.folder_check_on <= today, Client.folder_status == "problem"),
         )
         for row in db.execute(apply_client_visibility_filter(stmt, user)):

@@ -98,7 +98,7 @@ function roleTone(role: UserRole): "default" | "success" | "warning" | "danger" 
   if (role === "owner") return "warning";
   if (role === "manager") return "success";
   if (role === "head_manager") return "success";
-  if (role === "executor") return "warning";
+  if (role === "executor" || role === "bankruptcy_executor") return "warning";
   return "default";
 }
 
@@ -537,7 +537,8 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
               <option value="call_center">Сбор документов</option>
               <option value="collector">Коллектор</option>
               <option value="head_manager">Начальник отдела</option>
-              <option value="executor">Исполнитель</option>
+              <option value="executor">Исполнитель по гражданским делам</option>
+              <option value="bankruptcy_executor">Исполнитель по банкротству</option>
               <option value="owner">Руководитель</option>
             </Select>
             <label className="flex items-center gap-2 text-sm text-foreground">
@@ -666,7 +667,8 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
                                 <option value="call_center">Сбор документов</option>
                                 <option value="collector">Коллектор</option>
                                 <option value="head_manager">Начальник отдела</option>
-                                <option value="executor">Исполнитель</option>
+                                <option value="executor">Исполнитель по гражданским делам</option>
+                                <option value="bankruptcy_executor">Исполнитель по банкротству</option>
                                 <option value="owner">Руководитель</option>
                               </Select>
                             </FormField>

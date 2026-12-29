@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.time import local_today
+from app.core.time import as_utc, local_today
 from app.models.civil_case import CivilCase
 from app.models.client import Client
 from app.models.client_questionnaire import ClientQuestionnaire
@@ -310,7 +310,8 @@ def notification_link(item: Notification, user: User) -> str | None:
 def _response(item: Notification, user: User) -> NotificationResponse:
     return NotificationResponse(
         id=item.id, kind=item.kind, title=item.title, body=item.body, link=notification_link(item, user),
-        actor_name=item.actor.full_name if item.actor else None, created_at=item.created_at, read_at=item.read_at,
+        actor_name=item.actor.full_name if item.actor else None, created_at=as_utc(item.created_at),
+        read_at=as_utc(item.read_at) if item.read_at else None,
     )
 
 

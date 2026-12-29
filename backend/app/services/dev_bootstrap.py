@@ -6,7 +6,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, engine
-from app.models import Base, LeadDistribution
+from app.models import BankruptcyRecognition, BankruptcyRequest, Base, LeadDistribution
 import app.models  # noqa: F401
 from app.models.client import Client
 from app.models.client_mandatory_payment import ClientMandatoryPayment
@@ -103,6 +103,17 @@ def ensure_schema_updates() -> None:
     inspector = inspect(engine)
     if engine.dialect.name == "sqlite":
         LeadDistribution.__table__.create(engine, checkfirst=True)
+        BankruptcyRequest.__table__.create(engine, checkfirst=True)
+        BankruptcyRecognition.__table__.create(engine, checkfirst=True)
+        _add_missing_columns("bankruptcy_recognitions", [
+            ("contact_id", "CHAR(32)"), ("client_notified_at", "DATETIME"),
+            ("client_notified_by_id", "CHAR(32) REFERENCES users(id) ON DELETE RESTRICT"),
+        ])
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE bankruptcy_recognitions SET contact_id = lower(hex(randomblob(16))) "
+                              "WHERE contact_id IS NULL AND notified_manager_id IS NOT NULL"))
+        for index in BankruptcyRecognition.__table__.indexes:
+            index.create(engine, checkfirst=True)
         _add_missing_columns("client_questionnaires", [("appointment_time", "VARCHAR(5)"), ("appointment_kind", "VARCHAR(16)"),
             ("desk_owner_id", "CHAR(32) REFERENCES users(id) ON DELETE SET NULL"),
             ("appointment_booked_by_id", "CHAR(32) REFERENCES users(id) ON DELETE SET NULL"),

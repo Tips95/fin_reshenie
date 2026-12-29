@@ -26,6 +26,7 @@ from app.models.user import User
 from app.models.workspace import ClientContractNumber
 from app.services.access import CLIENT_OWNER_ROLES, apply_client_visibility_filter
 from app.services.phone import normalize_phone
+from app.services.procedure import folder_status
 from app.services.questionnaires import _apply_questionnaire_visibility_filter
 
 EDITORS = CLIENT_OWNER_ROLES | {UserRole.OWNER}
@@ -48,13 +49,18 @@ def visible_leads(stmt, user: User):
     )
 
 
-def search(db: Session, user: User, term: str) -> list[dict]:
+def search_lower(db: Session):
     # SQLite's built-in lower() is ASCII-only.
     lower = func.lower
     if db.get_bind().dialect.name == "sqlite":
         connection = db.connection().connection.driver_connection
         connection.create_function("workspace_lower", 1, lambda s: s.lower() if s else s)
         lower = func.workspace_lower
+    return lower
+
+
+def search(db: Session, user: User, term: str) -> list[dict]:
+    lower = search_lower(db)
 
     needle = term.lower()
     digits = normalize_phone(term)
@@ -206,7 +212,7 @@ def work_today(db: Session, user: User) -> list[dict]:
 
     if user.role == UserRole.CALL_CENTER and user.organization.feature_document_collection:
         documents = select(Client.id, Client.full_name, Client.folder_status, Client.folder_check_on).where(
-            or_(Client.folder_status.in_(("collecting", "problem")),
+            or_(folder_status().in_(("collecting", "problem")),
                 and_(Client.folder_status.is_(None), Client.engagement_stage == EngagementStage.DOCUMENT_COLLECTION)),
             or_(Client.folder_check_on.is_(None), Client.folder_check_on <= horizon),
             Client.status == ClientStatus.ACTIVE,

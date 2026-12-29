@@ -32,6 +32,14 @@ export function isCivilExecutor(user: User | null | undefined): boolean {
   return user?.role === "executor";
 }
 
+export function isBankruptcyExecutor(user: User | null | undefined): boolean {
+  return user?.role === "bankruptcy_executor";
+}
+
+export function canViewBankruptcy(user: User | null | undefined): boolean {
+  return isBankruptcyExecutor(user) || isCollectionStaff(user) || user?.role === "owner";
+}
+
 /** Удалённый менеджер: только свои лиды и кабинет с выплатами. */
 export function isRemoteAgent(user: User | null | undefined): boolean {
   return user?.role === "agent";
@@ -75,7 +83,7 @@ export function canManageClients(user: User | null | undefined): boolean {
 }
 
 export function canOpenClientCards(user: User | null | undefined): boolean {
-  return !isCivilExecutor(user) && !isRemoteAgent(user) && !isCallOperator(user);
+  return !isCivilExecutor(user) && !isBankruptcyExecutor(user) && !isRemoteAgent(user) && !isCallOperator(user);
 }
 
 /** Внесение платежей по графику — только менеджеры офиса. */
@@ -135,6 +143,7 @@ export function civilExecutorGroups(items: CivilCaseExecutorOption[]) {
 }
 
 export function legalHomePath(user: User | null | undefined): string {
+  if (isBankruptcyExecutor(user)) return "/bankruptcy";
   if (isCivilExecutor(user)) return "/civil-cases";
   if (isRemoteAgent(user)) return "/agent";
   if (isCollector(user)) return "/";

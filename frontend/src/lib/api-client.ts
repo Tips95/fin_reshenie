@@ -4,6 +4,12 @@ import type {
   AgentAwardItem,
   AgentRanking,
   ApiError,
+  BankruptcyClient,
+  BankruptcyRequest,
+  PendingBankruptcyRequest,
+  ContactFilter,
+  ContactReport,
+  PendingContact,
   CashBalance,
   CashDayReport,
   RankingPeriod,
@@ -1076,6 +1082,34 @@ export const scheduleApi = {
         body: JSON.stringify(data),
       },
     ),
+};
+
+export const bankruptcyApi = {
+  list: (search: string, pendingOnly: boolean, offset: number, limit: number, recognized?: boolean) => {
+    const query = new URLSearchParams({
+      q: search, pending_only: String(pendingOnly), offset: String(offset), limit: String(limit),
+    });
+    if (recognized !== undefined) query.set("recognized", String(recognized));
+    return apiFetch<{ items: BankruptcyClient[]; total: number }>(`/bankruptcy/clients?${query}`);
+  },
+  recognize: (clientId: string) =>
+    apiFetch<{ changed: boolean; manager_notified: boolean | null }>(
+      `/bankruptcy/clients/${clientId}/recognize`, { method: "POST" },
+    ),
+  history: (clientId: string) =>
+    apiFetch<BankruptcyRequest[]>(`/bankruptcy/clients/${clientId}/requests`),
+  send: (clientId: string, comment: string) =>
+    apiFetch<BankruptcyRequest>(`/bankruptcy/clients/${clientId}/requests`, {
+      method: "POST", body: JSON.stringify({ comment }),
+    }),
+  pending: () => apiFetch<PendingBankruptcyRequest | null>("/bankruptcy/pending"),
+  pendingContacts: () => apiFetch<PendingContact[]>("/bankruptcy/contacts/pending"),
+  confirmContact: (id: string) => apiFetch<void>(`/bankruptcy/contacts/${id}/confirm`, { method: "POST" }),
+  contactReport: (search: string, status: ContactFilter, offset: number, limit: number) => {
+    const query = new URLSearchParams({ q: search, status, offset: String(offset), limit: String(limit) });
+    return apiFetch<ContactReport>(`/bankruptcy/contacts/report?${query}`);
+  },
+  accept: (id: string) => apiFetch<void>(`/bankruptcy/requests/${id}/accept`, { method: "POST" }),
 };
 
 export const mandatoryPaymentsApi = {

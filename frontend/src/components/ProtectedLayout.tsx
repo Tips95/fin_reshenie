@@ -6,7 +6,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { LoadingState } from "@/components/ui";
 import {
+  canViewBankruptcy,
   isAgentPath,
+  isBankruptcyExecutor,
   isCallOperator,
   isCollectionStaff,
   isCollector,
@@ -31,6 +33,11 @@ export function ProtectedLayout({ children }: { children: React.ReactNode }) {
     }
     if (!user) return;
 
+    if ((isBankruptcyExecutor(user) && pathname !== "/bankruptcy") ||
+        (pathname === "/bankruptcy" && !canViewBankruptcy(user))) {
+      router.replace(legalHomePath(user));
+      return;
+    }
     if (user.role === "executor" && !isCivilCasesPath(pathname)) {
       router.replace("/civil-cases");
       return;
@@ -68,6 +75,7 @@ export function ProtectedLayout({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) return null;
+  if (isBankruptcyExecutor(user) && pathname !== "/bankruptcy") return null;
 
   return <AppShell>{children}</AppShell>;
 }

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 import { notificationsApi } from "@/lib/api-client";
+import { CONTACTS_CHANGED } from "@/modules/bankruptcy/requests";
 import { cn } from "@/lib/cn";
 import { formatDateTime } from "@/lib/format";
 import { formatPhoneDisplay } from "@/lib/phone";
@@ -44,7 +45,7 @@ export function NotificationBell() {
         setCount(data.unread_count);
         setTodayCount(data.today_appointments?.length ?? 0);
         setFailed(false);
-        lastSeen.current = null;
+        lastSeen.current = "opened";
         return;
       }
       const data = await notificationsApi.unreadCount();
@@ -53,7 +54,10 @@ export function NotificationBell() {
       setTodayCount(data.today_count ?? 0);
       const latest = data.latest;
       const key = latest ? `${latest.id}/${latest.created_at}` : "";
-      if (lastSeen.current !== null && key !== lastSeen.current && latest && !latest.read_at) {
+      // Recognition has its own persistent window, independent of the bell's read state.
+      if (latest && latest.kind !== "bankruptcy_recognized" && !latest.read_at &&
+        key !== lastSeen.current && lastSeen.current !== "opened" &&
+        (lastSeen.current !== null || latest.kind === "bankruptcy_reversed")) {
         setAlert(latest);
         refreshPaidClients(latest);
       }
@@ -81,9 +85,11 @@ export function NotificationBell() {
       if (document.visibilityState === "visible") void refreshCount();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener(CONTACTS_CHANGED, onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(CONTACTS_CHANGED, onVisible);
     };
   }, [refreshCount]);
 
@@ -177,7 +183,8 @@ export function NotificationBell() {
         <div role="status" className="fixed right-3 top-16 z-50 flex w-[min(24rem,calc(100vw-1.5rem))] items-start gap-2 rounded-xl border border-border border-l-4 border-l-brand-600 bg-surface p-3 shadow-card">
           <button type="button" className="min-w-0 flex-1 text-left" onClick={() => void openItem(alert)}>
             <span className="block break-words text-sm font-semibold text-foreground">{alert.title}</span>
-            {alert.body && <span className="mt-1 line-clamp-2 break-words text-xs text-muted">{alert.body}</span>}
+            {alert.body && <span className={cn("mt-1 break-words text-xs text-muted",
+              alert.kind.startsWith("bankruptcy_") ? "block" : "line-clamp-2")}>{alert.body}</span>}
             <span className="mt-1 block text-xs font-medium text-brand-700">Открыть</span>
           </button>
           <button type="button" aria-label="Скрыть уведомление" className="px-2 text-lg text-muted" onClick={() => setAlert(null)}>×</button>

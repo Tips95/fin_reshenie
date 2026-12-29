@@ -17,6 +17,7 @@ from app.services.accounts import assert_contacts_available
 from app.services.agents import CURATOR_ROLES
 from app.services.password_recovery import issue_recovery
 from app.services.audit import log_audit
+from app.services.bankruptcy import deliver_pending_notices
 from app.services.client_duplicates import phones_equivalent
 from app.services.lead_distribution import get_distribution, save_distribution
 
@@ -28,6 +29,7 @@ TEAM_ROLES = {
     UserRole.HEAD_MANAGER,
     UserRole.CALL_CENTER,
     UserRole.EXECUTOR,
+    UserRole.BANKRUPTCY_EXECUTOR,
     UserRole.COLLECTOR,
     UserRole.OPERATOR,
 }
@@ -138,6 +140,8 @@ def create_user(
         entity_type="user",
         entity_id=user.id,
         action=AuditAction.CREATE,
+        field_name="role",
+        new_value=user.role.value,
     )
     db.commit()
     db.refresh(user)
@@ -214,11 +218,13 @@ def update_user(
                 entity_id=user.id,
                 action=AuditAction.UPDATE,
                 field_name=field,
-                old_value=old_value,
-                new_value=value,
+                old_value=old_value.value if field == "role" else old_value,
+                new_value=value.value if field == "role" else value,
             )
             setattr(user, field, value)
 
+    if {"role", "is_active"} & updates.keys():
+        deliver_pending_notices(db, current_user, user)
     db.commit()
     db.refresh(user)
     return user

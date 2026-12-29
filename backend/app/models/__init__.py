@@ -1,6 +1,7 @@
 from app.models.agent_award import AgentAward
 from app.models.agent_message import AgentMessage
 from app.models.audit_log import AuditLog
+from app.models.bankruptcy import BankruptcyRecognition, BankruptcyRequest
 from app.models.base import Base
 from app.models.cash_balance import CashBalance
 from app.models.cash_day_check import CashDayCheck
@@ -38,6 +39,8 @@ __all__ = [
     "AgentAward",
     "AgentMessage",
     "AuditLog",
+    "BankruptcyRecognition",
+    "BankruptcyRequest",
     "Base",
     "CashBalance",
     "CashDayCheck",

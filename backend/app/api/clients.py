@@ -40,6 +40,7 @@ from app.services.access import (
     pricing_tier_not_found_message,
 )
 from app.services.audit import log_audit
+from app.services.bankruptcy import is_recognized, on_client_change
 from app.services.client_list import (
     ClientSortField,
     CollectionViewFilter,
@@ -61,7 +62,7 @@ from app.services.client_duplicates import (
 )
 from app.services.funnel import try_ensure_first_payment_task_for_manager_client
 from app.services.mandatory_payments import build_mandatory_payment_response, create_default_mandatory_payments
-from app.services.procedure import stages_by_client
+from app.services.procedure import folder_with_executors, progress_by_client
 from app.services.document_collection import (
     create_document_collection,
     document_collections_by_client,
@@ -177,12 +178,15 @@ def _to_client_response(
     contract_total_loaded: bool = False,
     commission_collector_name: str | None = None,
     commission_collector_loaded: bool = False,
-    effective_stage: ProcedureStage | None = None,
+    progress: tuple[ProcedureStage, bool] | None = None,
 ) -> ClientResponse:
     data = ClientResponse.model_validate(client)
     data.manual_procedure_stage = client.procedure_stage
     if client.engagement_stage == EngagementStage.BANKRUPTCY:
-        data.procedure_stage = effective_stage or stages_by_client(db, [client.id]).get(client.id, client.procedure_stage)
+        data.procedure_stage, data.folder_with_executors = progress or progress_by_client(db, [client.id])[client.id]
+        if data.folder_with_executors and data.folder_status != "problem":
+            data.folder_status = "handed"
+            data.folder_check_on = None
     data.has_overdue = (
         has_overdue
         if has_overdue is not None
@@ -329,7 +333,7 @@ def list_clients(
     totals_map = contract_totals_by_client(db, page_ids)
     collections_map = document_collections_by_client(db, page_ids)
     paid_dates = first_payment_dates(db, page_ids) if collection_view is not None else {}
-    stages = stages_by_client(db, page_ids)
+    progress = progress_by_client(db, page_ids)
     collector_ids = [
         client.manager_first_commission_collected_by
         for client in page_clients
@@ -348,7 +352,7 @@ def list_clients(
                 document_collection=collections_map.get(client.id),
                 first_payment_date=paid_dates.get(client.id),
                 document_collection_loaded=True,
-                effective_stage=stages.get(client.id),
+                progress=progress.get(client.id),
                 has_overdue=overdue_map.get(client.id, False),
                 contract_total=totals_map.get(client.id),
                 contract_total_loaded=True,
@@ -449,6 +453,8 @@ def create_client(
             create_document_collection(db, client.id)
         if payload.engagement_stage == EngagementStage.BANKRUPTCY:
             db.add_all(create_default_mandatory_payments(client.id))
+            if client.procedure_stage == ProcedureStage.FINANCIAL_MANAGEMENT:
+                on_client_change(db, current_user, client, was_recognized=False)
             if payload.create_installment_plan:
                 if payload.debt_amount < MIN_DEBT_AMOUNT:
                     raise HTTPException(
@@ -514,6 +520,10 @@ def update_folder(
     db: Session = Depends(get_db),
 ) -> ClientResponse:
     client = ensure_client_read_access(db, current_user, client_id)
+    if payload.status == "collecting" and db.scalar(
+        select(Client.id).where(Client.id == client_id, folder_with_executors())
+    ):
+        raise HTTPException(409, "Депозит оплачен. Папка уже у исполнителей.")
     if payload.status == "problem" and not payload.note:
         raise HTTPException(422, "Укажите, чего не хватает или что мешает подаче")
     fields = ("folder_status", "folder_note", "folder_check_on")
@@ -595,8 +605,10 @@ def update_client(
 ) -> ClientResponse:
     client = ensure_client_write_access(db, current_user, client_id)
     updates = payload.model_dump(exclude_unset=True)
-    if "contract_date" in updates or "status" in updates:
-        lock_finances(db, client_id)
+    check_recognition = bool({"procedure_stage", "assigned_manager_id"} & updates.keys())
+    if check_recognition or "contract_date" in updates or "status" in updates:
+        client = lock_finances(db, client_id)
+    was_recognized = check_recognition and is_recognized(db, client.id)
     if "contract_date" in updates:
         single_plan(db, client_id)
 
@@ -672,6 +684,9 @@ def update_client(
 
     if "contract_date" in updates:
         rebuild_schedule_dates_from_contract(db, client)
+
+    if check_recognition:
+        on_client_change(db, current_user, client, was_recognized=was_recognized)
 
     if updates.get("status") == ClientStatus.CANCELLED:
         from app.services.schedule_management import clear_overdue_for_cancelled_client

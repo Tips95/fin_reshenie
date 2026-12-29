@@ -6,6 +6,7 @@ from app.api import (
     analytics,
     audit_logs,
     auth,
+    bankruptcy,
     civil_cases,
     clients,
     dashboard,
@@ -30,13 +31,14 @@ from app.api import (
     users,
     workspace,
 )
-from app.api.deps import forbid_agents
+from app.api.deps import require_office_user
 
 api_router = APIRouter()
 # Удалённым менеджерам открыты только auth, лиды, уведомления, чат и свой кабинет (/agents).
-office_router = APIRouter(dependencies=[Depends(forbid_agents)])
+office_router = APIRouter(dependencies=[Depends(require_office_user)])
 
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
+api_router.include_router(bankruptcy.router, prefix="/bankruptcy", tags=["bankruptcy"])
 api_router.include_router(agents.router, prefix="/agents", tags=["agents"])
 api_router.include_router(agent_chat.router, prefix="/agent-chat", tags=["agent-chat"])
 api_router.include_router(notifications.router, prefix="/notifications", tags=["notifications"])

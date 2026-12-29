@@ -81,6 +81,8 @@ def ensure_schedule_write_access(db: Session, user: User, client_id: UUID) -> Cl
 
 
 def ensure_bankruptcy_client_module(user: User) -> None:
+    if user.role == UserRole.BANKRUPTCY_EXECUTOR:
+        raise HTTPException(403, "Исполнителю доступен только раздел «Банкротство»")
     if user.role == UserRole.EXECUTOR:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -15,7 +15,7 @@ import {
   Select,
 } from "@/components/ui";
 import { auditApi } from "@/lib/api-client";
-import { auditFieldLabel, statusLabel } from "@/lib/format";
+import { auditFieldLabel, formatDateTime, statusLabel } from "@/lib/format";
 import type { AuditLogEntry } from "@/lib/types";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
@@ -28,6 +28,14 @@ function actionTone(action: string): "default" | "success" | "warning" | "danger
 }
 
 function formatEntry(entry: AuditLogEntry): string {
+  if (entry.entity_type === "bankruptcy") {
+    return [auditFieldLabel(entry.field_name), entry.new_value].join(" · ");
+  }
+  if (entry.entity_type === "user" && entry.field_name === "role") {
+    const roleName = (role: string) => statusLabel(role.replace(/^UserRole\./, "").toLowerCase());
+    return [entry.old_value && roleName(entry.old_value), entry.new_value && roleName(entry.new_value)]
+      .filter(Boolean).join(" → ");
+  }
   if (entry.field_name) {
     const oldVal = entry.old_value ?? "—";
     const newVal = entry.new_value ?? "—";
@@ -76,7 +84,7 @@ export default function AuditPage() {
       if (entityFilter && entry.entity_type !== entityFilter) return false;
       if (actionFilter && entry.action !== actionFilter) return false;
       if (!query) return true;
-      return [entry.changed_by_name, entry.field_name, entry.old_value, entry.new_value]
+      return [entry.changed_by_name, entry.field_name, entry.entity_label, auditFieldLabel(entry.field_name), entry.old_value, entry.new_value]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     });
@@ -111,7 +119,7 @@ export default function AuditPage() {
             <option value="">Все объекты</option>
             {entityOptions.map((option) => (
               <option key={option} value={option}>
-                {option}
+                {option === "bankruptcy" ? "Банкротство" : option}
               </option>
             ))}
           </Select>
@@ -124,7 +132,7 @@ export default function AuditPage() {
             ))}
           </Select>
           <Input
-            placeholder="Поиск по автору или полю"
+            placeholder="Поиск по автору, полю или тексту"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -141,24 +149,17 @@ export default function AuditPage() {
             <div className="space-y-2">
               {pageEntries.map((entry) => (
                 <div key={entry.id} className="history-item">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={actionTone(entry.action)}>{statusLabel(entry.action)}</Badge>
                       <span className="text-sm font-semibold text-foreground">
                         {entry.entity_label || entry.entity_type}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-muted">{formatEntry(entry)}</p>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted">{formatEntry(entry)}</p>
                     <p className="mt-1 type-hint">
                       {entry.changed_by_name ?? "Пользователь"} ·{" "}
-                      {new Intl.DateTimeFormat("ru-RU", {
-                        day: "2-digit",
-                        month: "2-digit",
-                        year: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        timeZone: "Europe/Moscow",
-                      }).format(new Date(entry.changed_at))}
+                      {formatDateTime(entry.changed_at)} МСК
                     </p>
                   </div>
                 </div>
