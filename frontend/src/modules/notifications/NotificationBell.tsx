@@ -24,6 +24,13 @@ export function NotificationBell() {
   const [failed, setFailed] = useState(false);
   const lastSeen = useRef<string | null>(null);
   const sequence = useRef(0);
+  const lastPayment = useRef<string | null>(null);
+
+  const refreshPaidClients = useCallback((item?: AppNotification) => {
+    if (item?.kind !== "contract_first_payment" || item.read_at || lastPayment.current === item.id) return;
+    lastPayment.current = item.id;
+    window.dispatchEvent(new Event("contract-first-payment"));
+  }, []);
 
   const refreshCount = useCallback(async () => {
     const request = ++sequence.current;
@@ -32,6 +39,7 @@ export function NotificationBell() {
         const data = await notificationsApi.list();
         if (sequence.current !== request) return;
         setItems(data.items);
+        refreshPaidClients(data.items.find(item => item.kind === "contract_first_payment" && !item.read_at));
         setToday(data.today_appointments ?? []);
         setCount(data.unread_count);
         setTodayCount(data.today_appointments?.length ?? 0);
@@ -47,12 +55,13 @@ export function NotificationBell() {
       const key = latest ? `${latest.id}/${latest.created_at}` : "";
       if (lastSeen.current !== null && key !== lastSeen.current && latest && !latest.read_at) {
         setAlert(latest);
+        refreshPaidClients(latest);
       }
       lastSeen.current = key;
     } catch {
       if (open && sequence.current === request) setFailed(true);
     }
-  }, [open]);
+  }, [open, refreshPaidClients]);
 
   useEffect(() => {
     if (!alert) return;

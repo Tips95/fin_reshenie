@@ -45,6 +45,7 @@ from app.services.client_list import (
     CollectionViewFilter,
     SortDirection,
     clients_latest_notes_map,
+    first_payment_dates,
     query_clients_page,
 )
 from app.schemas.installment_plan import InstallmentPlanResponse
@@ -144,6 +145,7 @@ def _build_client_detail(db: Session, client: Client) -> ClientDetailResponse:
     base = _to_client_response(
         client,
         db,
+        first_payment_date=first_payment_dates(db, [client.id]).get(client.id),
         document_collection=document_collection,
         document_collection_loaded=True,
     )
@@ -169,6 +171,7 @@ def _to_client_response(
     document_collection=None,
     *,
     document_collection_loaded: bool = False,
+    first_payment_date: date | None = None,
     has_overdue: bool | None = None,
     contract_total: Decimal | None = None,
     contract_total_loaded: bool = False,
@@ -187,6 +190,8 @@ def _to_client_response(
     )
     if not document_collection_loaded:
         document_collection = get_document_collection(db, client.id)
+        first_payment_date = first_payment_dates(db, [client.id]).get(client.id)
+    data.first_payment_date = first_payment_date
     if document_collection is not None:
         data.document_collection_status = document_collection.status
         data.document_collection_paid_date = document_collection.paid_date
@@ -323,6 +328,7 @@ def list_clients(
     overdue_summaries = clients_overdue_summaries(db, page_ids)
     totals_map = contract_totals_by_client(db, page_ids)
     collections_map = document_collections_by_client(db, page_ids)
+    paid_dates = first_payment_dates(db, page_ids) if collection_view is not None else {}
     stages = stages_by_client(db, page_ids)
     collector_ids = [
         client.manager_first_commission_collected_by
@@ -340,6 +346,7 @@ def list_clients(
                 client,
                 db,
                 document_collection=collections_map.get(client.id),
+                first_payment_date=paid_dates.get(client.id),
                 document_collection_loaded=True,
                 effective_stage=stages.get(client.id),
                 has_overdue=overdue_map.get(client.id, False),

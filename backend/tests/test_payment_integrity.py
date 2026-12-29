@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from threading import Barrier
 from uuid import uuid4
@@ -10,12 +10,16 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session
 
+from app.api.clients import list_clients
 from app.api.installment_plans import create_installment_plan, generate_installment_from_tier
 from app.api.payments import create_payment, delete_payment, update_payment
 from app.models import AuditLog, Base, Client, InstallmentPlan, Organization, Payment, PaymentSchedule, PricingTier, User
 from app.models.enums import EngagementStage, UserRole
+from app.models.notification import Notification
 from app.schemas.installment_plan import InstallmentPlanCreate, InstallmentPlanFromTier
 from app.schemas.payment import PaymentCreate, PaymentResponse, PaymentUpdate
+from app.services.client_list import ClientSortField, CollectionViewFilter, SortDirection
+from app.services.document_collection import record_document_collection_payment
 from app.services.schedule_management import delete_schedule_item
 
 DAY = date(2026, 12, 10)
@@ -73,6 +77,90 @@ def reject(db, code, fn, *args):
         fn(*args)
     assert exc.value.status_code == code, exc.value.detail
     db.rollback()
+
+
+def test_first_contract_payment_notifies_only_collection_and_tracks_net_balance(account):
+    db, owner, cid, _ = account
+
+    def employee(role=UserRole.CALL_CENTER, **attrs):
+        user = User(
+            organization_id=attrs.pop("organization_id", owner.organization_id),
+            full_name="Сотрудник", password_hash="unused", role=role, **attrs,
+        )
+        db.add(user)
+        db.flush()
+        return user
+
+    other_org = Organization(name="Другая организация")
+    db.add(other_org)
+    db.flush()
+    other = employee(organization_id=other_org.id)
+    collector, colleague = employee(), employee()
+    employee(UserRole.OPERATOR)
+    employee(is_active=False)
+    employee(deleted_at=datetime.now(timezone.utc))
+
+    def paid(user=collector, name=None):
+        return list_clients(
+            current_user=user, db=db, collection_view=CollectionViewFilter.FIRST_PAYMENT,
+            status_filter=None, procedure_stage=None, engagement_stage=None, manager_id=None,
+            overdue=None, phone=None, name=name, contract_month=None, due_month=None,
+            collection_paid_month=None, sort_by=ClientSortField.CREATED_AT,
+            sort_dir=SortDirection.DESC, page=1, page_size=1,
+        )
+
+    def notices():
+        return db.scalars(select(Notification).where(Notification.kind == "contract_first_payment")).all()
+
+    documents = Client(
+        organization_id=owner.organization_id, full_name="Только сбор", phone="12346",
+        engagement_stage=EngagementStage.DOCUMENT_COLLECTION, contract_date=DAY, debt_amount=350000,
+    )
+    db.add(documents)
+    db.flush()
+    record_document_collection_payment(db, documents, payment_date=DAY)
+    db.commit()
+    assert not notices() and paid().total == 0
+
+    request = payload(cid, 1000)
+    first = create_payment(request, owner, db)
+    assert create_payment(request, owner, db).id == first.id
+    assert {row.recipient_id for row in notices()} == {collector.id, colleague.id}
+    assert all("Клиент" in row.body and row.link == f"/clients/{cid}" for row in notices())
+    second = create_payment(payload(cid, 2000, on=LATE), owner, db)
+    assert paid().total == 1 and paid().items[0].first_payment_date == DAY
+    assert paid(other).total == 0 and paid(name="Только").total == 0
+    create_payment(payload(cid, 1000, source=first.id, on=LATE), owner, db)
+    assert paid().total == 1
+    create_payment(payload(cid, 2000, source=second.id, on=LATE), owner, db)
+    assert paid().total == 0
+    assert len(notices()) == 2
+
+
+def test_first_payment_queue_orders_by_payment_day_and_handles_deleted_payments(account):
+    from app.services.client_list import query_clients_page
+
+    db, owner, cid, _ = account
+    other = Client(
+        organization_id=owner.organization_id, full_name="Новый", phone="12347", contract_date=DAY,
+        engagement_stage=EngagementStage.BANKRUPTCY, debt_amount=350000,
+    )
+    db.add(other)
+    db.commit()
+    create_installment_plan(other.id, InstallmentPlanCreate(), owner, db)
+    create_payment(payload(other.id, 1000), owner, db)
+    first = create_payment(payload(cid, 2000, on=LATE), owner, db)
+
+    def queue():
+        return query_clients_page(
+            db, owner, page=1, page_size=1, collection_view=CollectionViewFilter.FIRST_PAYMENT,
+        )
+
+    rows, total, _ = queue()
+    assert total == 2 and rows[0].id == cid
+    delete_payment(first.id, owner, db)
+    rows, total, _ = queue()
+    assert total == 1 and rows[0].id == other.id
 
 
 def test_required_id_refund_source_and_method():
@@ -261,6 +349,8 @@ def test_concurrent_writers(empty, case):
     db, user, cid = empty
     if case != "plan":
         create_installment_plan(cid, InstallmentPlanCreate(), user, db)
+    db.add(User(organization_id=user.organization_id, full_name="Сбор", role=UserRole.CALL_CENTER, password_hash="unused"))
+    db.commit()
     source = create_payment(payload(cid, 20000), user, db).id if case == "refund" else None
     engine, user_id = db.get_bind(), user.id
     ready = Barrier(2, timeout=10)
@@ -288,3 +378,5 @@ def test_concurrent_writers(empty, case):
     assert db.scalar(select(func.count()).select_from(InstallmentPlan)) == 1
     expected = {"plan": 0, "refund": 2}.get(case, 1)
     assert db.scalar(select(func.count()).select_from(Payment)) == expected
+    notices = select(func.count()).select_from(Notification).where(Notification.kind == "contract_first_payment")
+    assert db.scalar(notices) == int(case != "plan")

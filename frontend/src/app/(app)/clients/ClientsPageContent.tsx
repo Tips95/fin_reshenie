@@ -118,6 +118,7 @@ type ClientWorkspace = "collection" | "contracts";
 
 const COLLECTION_VIEW_OPTIONS: Array<{ value: CollectionViewFilter; label: string }> = [
   { value: "active", label: "На сборе" },
+  { value: "first_payment", label: "Первый взнос по договору" },
   { value: "problem", label: "Переданные с проблемами" },
   { value: "handed", label: "Переданные" },
   { value: "review", label: "Уточнить передачу" },
@@ -335,6 +336,12 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
   }, []);
 
   useEffect(() => {
+    if (!isCollectionView) return;
+    window.addEventListener("contract-first-payment", reloadClients);
+    return () => window.removeEventListener("contract-first-payment", reloadClients);
+  }, [isCollectionView, reloadClients]);
+
+  useEffect(() => {
     if (!user || !canSuperviseLeads(user)) return;
     let cancelled = false;
     let seq = 0;
@@ -473,6 +480,11 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
     if (!isFullClient(client)) return <Badge>Сбор документов</Badge>;
     return (
       <div className="space-y-1">
+        {client.first_payment_date && (
+          <span className="inline-flex rounded-md bg-status-success-text px-2 py-1 text-xs font-semibold text-white">
+            Первый взнос · {formatDate(client.first_payment_date)}
+          </span>
+        )}
         <FolderSummary client={client} compact
           edit={isCollectionStaff || user?.role === "owner" ? () => setFolder(client) : undefined} />
         <p className="text-xs text-muted">
@@ -599,8 +611,11 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
               onClick={() => updateFilters({ collection_view: option.value, collection_paid_month: "", name: "", phone: "" })}
               className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 ${
                 filters.collection_view === option.value
-                  ? option.value === "problem" ? "bg-status-danger-solid text-white shadow-soft" : "bg-brand-600 text-white shadow-soft"
-                  : "bg-surface text-muted ring-1 ring-border hover:bg-surface-muted"
+                  ? option.value === "problem" ? "bg-status-danger-solid text-white shadow-soft"
+                    : option.value === "first_payment" ? "bg-status-success-text text-white shadow-soft"
+                    : "bg-brand-600 text-white shadow-soft"
+                  : option.value === "first_payment" ? "bg-status-success-bg text-status-success-text ring-1 ring-status-success-border"
+                    : "bg-surface text-muted ring-1 ring-border hover:bg-surface-muted"
               }`}
             >
               {option.label}
@@ -609,6 +624,9 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
         </div>
       )}
 
+      {isCollectionView && filters.collection_view === "first_payment" && (
+        <p className="text-sm text-status-success-text">Зелёным отмечены клиенты с первым взносом по договору банкротства. Оплата сбора документов учитывается отдельно.</p>
+      )}
       {isCollectionView && filters.collection_view === "review" && (
         <p className="text-sm text-muted">По этим договорам есть сбор документов, но передача папки ещё не отмечена. Уточните её статус у сотрудника сбора.</p>
       )}
@@ -922,6 +940,7 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                     className={cn(
                       "mobile-client-card cursor-pointer",
                       isOverdue && "mobile-client-card-overdue",
+                      isCollectionView && isFullClient(client) && client.first_payment_date && "is-contract-paid",
                     )}
                     onClick={() => openClient(client.id)}
                     title="Открыть карточку"
@@ -1093,7 +1112,10 @@ export default function ClientsPageContent({ workspace }: { workspace: ClientWor
                   return (
                   <tr
                     key={client.id}
-                    className={isOverdue ? "is-overdue cursor-pointer" : "cursor-pointer"}
+                    className={cn(
+                      "cursor-pointer", isOverdue && "is-overdue",
+                      isCollectionView && isFullClient(client) && client.first_payment_date && "is-contract-paid",
+                    )}
                     onClick={(event) => {
                       const target = event.target as HTMLElement;
                       if (target.closest("input, button, select, textarea, a, label")) return;

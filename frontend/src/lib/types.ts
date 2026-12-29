@@ -153,6 +153,7 @@ export interface Client {
   last_call_result?: CollectionCallResult | null;
   document_collection_status?: DocumentCollectionStatus | null;
   document_collection_paid_date?: string | null;
+  first_payment_date?: string | null;
   contract_total?: string | null;
   month_planned?: string | null;
   month_paid?: string | null;

@@ -92,6 +92,7 @@ class ClientResponse(BaseModel):
     last_call_result: str | None = None
     document_collection_status: DocumentCollectionStatus | None = None
     document_collection_paid_date: date | None = None
+    first_payment_date: date | None = None
     contract_total: Decimal | None = None
     month_planned: Decimal | None = None
     month_paid: Decimal | None = None

@@ -717,6 +717,34 @@ body {
     border-left: 3px solid var(--status-danger-stripe);
   }
 
+  .data-table tbody tr.lead-day {
+    @apply border-y border-border bg-surface-muted text-foreground;
+  }
+
+  .data-table tbody tr.lead-day th {
+    @apply whitespace-normal px-3 py-2 normal-case tracking-normal;
+  }
+
+  @media (max-width: 1023px) {
+    .data-table tbody tr.lead-day,
+    .data-table tbody tr.lead-day th {
+      @apply block w-full;
+    }
+    .data-table tbody tr.lead-day {
+      @apply mb-0 rounded-lg border p-0 shadow-none;
+    }
+  }
+
+  .data-table tbody tr.is-contract-paid,
+  .mobile-client-card.is-contract-paid {
+    @apply bg-status-success-bg;
+  }
+
+  .data-table tbody tr.is-contract-paid:not(.is-overdue) td:first-child,
+  .mobile-client-card.is-contract-paid:not(.mobile-client-card-overdue) {
+    border-left: 3px solid var(--status-success-solid);
+  }
+
   .auth-page {
     background-color: var(--chrome);
     background-image:

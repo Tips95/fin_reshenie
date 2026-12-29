@@ -3,13 +3,14 @@ from datetime import date
 from enum import Enum
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.client import Client
 from app.models.document_collection import DocumentCollection
 from app.models.enums import ClientStatus, DocumentCollectionStatus, EngagementStage, ProcedureStage
 from app.models.installment_plan import InstallmentPlan
+from app.models.payment import Payment
 from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
 from app.services.access import apply_client_visibility_filter, clients_overdue_map
@@ -34,6 +35,7 @@ class SortDirection(str, Enum):
 class CollectionViewFilter(str, Enum):
     ACTIVE = "active"
     PAID = "paid"
+    FIRST_PAYMENT = "first_payment"
     CONVERTED = "converted"
     HANDED = "handed"
     PROBLEM = "problem"
@@ -77,6 +79,29 @@ def sort_clients(
         clients.sort(key=lambda client: client.created_at, reverse=reverse)
 
     return clients
+
+
+def _paid_contracts() -> Select:
+    # Исключаем удалённые операции и договоры, по которым вернули всю сумму.
+    net = func.sum(case((Payment.is_refund, -Payment.amount), else_=Payment.amount))
+    first_date = func.min(case((Payment.is_refund.is_(False), Payment.payment_date)))
+    return (
+        select(Payment.client_id, first_date.label("first_payment_date"))
+        .join(Client, Client.id == Payment.client_id)
+        .where(
+            Payment.is_deleted.is_(False),
+            Client.engagement_stage == EngagementStage.BANKRUPTCY,
+            Client.status != ClientStatus.CANCELLED,
+        )
+        .group_by(Payment.client_id)
+        .having(net > 0)
+    )
+
+
+def first_payment_dates(db: Session, client_ids: list[UUID]) -> dict[UUID, date]:
+    if not client_ids:
+        return {}
+    return dict(db.execute(_paid_contracts().where(Payment.client_id.in_(client_ids))).all())
 
 
 def _build_clients_stmt(
@@ -145,8 +170,12 @@ def _build_clients_stmt(
         )
         stmt = stmt.where(Client.id.in_(list(client_ids)))
 
+    if collection_view == CollectionViewFilter.FIRST_PAYMENT:
+        paid = _paid_contracts().where(Client.organization_id == user.organization_id).subquery()
+        stmt = stmt.join(paid, paid.c.client_id == Client.id).add_columns(paid.c.first_payment_date)
+
     collection_joined = False
-    if (collection_view is not None or collection_paid_month) and not searching:
+    if (collection_view not in (None, CollectionViewFilter.FIRST_PAYMENT) or collection_paid_month) and not searching:
         # OUTER JOIN: клиент на сборе без записи DocumentCollection иначе
         # не виден ни в сборе, ни в договорах, но дубль его блокирует.
         stmt = stmt.outerjoin(
@@ -236,6 +265,10 @@ def query_clients(
             if overdue_map.get(client.id, False) == overdue
         ]
 
+    if collection_view == CollectionViewFilter.FIRST_PAYMENT and sort_by == ClientSortField.CREATED_AT:
+        dates = first_payment_dates(db, [client.id for client in clients])
+        return sorted(clients, key=lambda client: (dates[client.id], client.created_at),
+                      reverse=sort_dir == SortDirection.DESC)
     return sort_clients(db, clients, sort_by=sort_by, sort_dir=sort_dir)
 
 
@@ -303,6 +336,9 @@ def query_clients_page(
     )
 
     order_col = _SQL_SORTABLE.get(sort_by, Client.created_at)
+    if collection_view == CollectionViewFilter.FIRST_PAYMENT and sort_by == ClientSortField.CREATED_AT:
+        # В очереди первых взносов наверху свежие поступления, в том числе по старым договорам.
+        order_col = stmt.selected_columns.first_payment_date
     order_expr = order_col.desc() if sort_dir == SortDirection.DESC else order_col.asc()
 
     total = int(

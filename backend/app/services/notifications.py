@@ -5,7 +5,7 @@
 """
 
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.time import local_today
 from app.models.civil_case import CivilCase
+from app.models.client import Client
 from app.models.client_questionnaire import ClientQuestionnaire
 from app.models.enums import LeadStatus, UserRole
 from app.models.notification import Notification
@@ -21,6 +22,27 @@ from app.schemas.notification import NotificationList, NotificationResponse, Tod
 
 LIST_LIMIT = 30
 BODY_PREVIEW = 200
+
+
+def notify_first_contract_payment(db: Session, client: Client, actor: User, paid_on: date) -> None:
+    recipients = db.scalars(
+        select(User.id).where(
+            User.organization_id == client.organization_id,
+            func.lower(User.role) == UserRole.CALL_CENTER.value,
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+    )
+    notify(
+        db,
+        recipient_ids=recipients,
+        organization_id=client.organization_id,
+        kind="contract_first_payment",
+        title="Первый взнос по договору банкротства",
+        body=f"{client.full_name} · получен платёж {paid_on:%d.%m.%Y}",
+        link=f"/clients/{client.id}",
+        actor=actor,
+    )
 
 
 def followup_link(questionnaire_id: UUID) -> str:

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, Input, LoadingState, Modal } from "@/components/ui";
 import { formatDate, formatDateTime, leadStatusLabel } from "@/lib/format";
@@ -14,6 +14,8 @@ import { formatPhoneDisplay, phoneToTelHref } from "@/lib/phone";
 import type { QuestionnaireBrief } from "@/lib/types";
 import { apiFetch, questionnairesApi } from "@/lib/api-client";
 import { useAuth } from "@/modules/auth/AuthProvider";
+import { emptyLeadFilters, groupLeadDays, matchesLead } from "@/lib/lead-days";
+import { LeadDayFilters, LeadDayRow } from "./LeadDays";
 import { LeadRefreshError, useLeadPool, useLeadQuery } from "./useLeadPool";
 
 type Lead = QuestionnaireBrief;
@@ -64,6 +66,7 @@ const FILTERS = {
   overdue: "Срок прошёл",
   attention: "Нужен ответственный",
   archive: "Архив",
+  all: "Все лиды",
 };
 type Filter = keyof typeof FILTERS;
 const PAGE_SIZE = 25;
@@ -80,10 +83,6 @@ function dueAt(lead: Lead) {
 
 function isClosed(lead: Lead) {
   return lead.lead_status === "converted" || lead.lead_status === "unqualified" || Boolean(lead.client_id || lead.civil_case_id);
-}
-
-async function loadArchive() {
-  return (await questionnairesApi.pool()).filter(isClosed);
 }
 
 function LeadTimer({ lead }: { lead: Lead }) {
@@ -125,14 +124,26 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
   const [filter, setFilter] = useState<Filter>("active");
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const archived = filter === "archive";
-  const pool = useLeadPool(!archived);
-  const history = useLeadQuery(loadArchive, 0, archived);
-  const query = archived ? history : pool;
+  const [dayFilters, setDayFilters] = useState(emptyLeadFilters);
+  const today = useMoscowToday();
+  const archiveOnly = filter === "archive";
+  const historyDay = archiveOnly || filter === "all" ? undefined : today;
+  const pool = useLeadPool();
+  const loadArchive = useCallback(() => questionnairesApi.closedPool(historyDay), [historyDay]);
+  const history = useLeadQuery(loadArchive, historyDay ? 30_000 : 0);
+  // Active and closed requests can straddle the same conversion.
+  const combined = useMemo(() => {
+    const rows = new Map((pool.data ?? []).map(lead => [lead.id, lead]));
+    for (const lead of history.data ?? []) rows.set(lead.id, lead);
+    return Array.from(rows.values());
+  }, [pool.data, history.data]);
+  const rows = archiveOnly ? history.data : filter === "all"
+    ? pool.data && history.data && combined : pool.data;
   const found = !!target && !!pool.data?.some(lead => lead.id === target);
   useEffect(() => {
     if (!target) return;
     setFilter("active");
+    setDayFilters(emptyLeadFilters);
     setSearch("");
     setLimit(PAGE_SIZE);
   }, [target]);
@@ -144,10 +155,10 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
     return () => cancelAnimationFrame(frame);
   }, [target, found]);
   const now = Date.now();
-  const today = useMoscowToday();
   const text = search.trim().toLocaleLowerCase("ru");
   const digits = text.replace(/\D/g, "");
-  const matches = (query.data ?? []).filter((lead) => {
+  const matches = (rows ?? []).filter((lead) => {
+    if (!matchesLead(lead, dayFilters)) return false;
     if (filter === "today" && lead.next_call_at !== today) return false;
     if (filter === "overdue" && dueAt(lead) >= now) return false;
     if (filter === "attention" && !lead.pool_needs_attention && lead.assigned_manager_id) return false;
@@ -156,16 +167,22 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
         value?.toLocaleLowerCase("ru").includes(text),
       );
   });
-  if (!archived) {
+  if (!archiveOnly) {
     matches.sort((a, b) =>
       Number(b.id === target) - Number(a.id === target) ||
+      Number(isClosed(a)) - Number(isClosed(b)) ||
       Number(Boolean(a.pool_accepted_at)) - Number(Boolean(b.pool_accepted_at)) ||
       dueAt(a) - dueAt(b) || b.created_at.localeCompare(a.created_at),
     );
   }
 
+  const grouped = groupLeadDays(matches, target);
+
   return (
     <section className="min-w-0 space-y-3">
+      <LeadDayFilters pool leads={combined} today={today} ready={Boolean(pool.data && history.data)}
+        value={dayFilters} showManager={user?.role !== "manager"}
+        onChange={next => { setDayFilters(next); setLimit(PAGE_SIZE); }} />
       <div className="flex flex-wrap items-center gap-1.5">
         {(Object.keys(FILTERS) as Filter[]).map((id) => (
           <Button
@@ -177,7 +194,7 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
             onClick={() => { setFilter(id); setLimit(PAGE_SIZE); }}
           >
             {FILTERS[id]}
-            {id === filter && query.data ? ` · ${matches.length}` : ""}
+            {id === filter && rows ? ` · ${matches.length}` : ""}
           </Button>
         ))}
         <Input
@@ -189,21 +206,22 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
           onChange={(event) => { setSearch(event.target.value); setLimit(PAGE_SIZE); }}
         />
       </div>
-      {archived ? (
+      {!historyDay ? (
         <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted">
-          Переводы на сбор и в гражданские дела
+          {archiveOnly ? "Переведённые и закрытые лиды" : "Активные и закрытые лиды"}
           <Button type="button" size="sm" variant="ghost" onClick={() => void history.refresh()}>Обновить</Button>
         </div>
       ) : null}
       {historyLead && <AssignmentHistory lead={historyLead} onClose={() => setHistoryLead(null)} />}
-      <LeadRefreshError query={query} />
-      {target && filter === "active" && query.data && !query.error && !found && (
+      <LeadRefreshError query={pool} />
+      <LeadRefreshError query={history} />
+      {target && filter === "active" && pool.data && !pool.error && !found && (
         <p className="alert-warning">Лид из уведомления больше не в вашей активной очереди.</p>
       )}
-      {!query.data ? (
-        query.error ? null : <LoadingState />
+      {!rows ? (
+        pool.error || history.error ? null : <LoadingState />
       ) : !matches.length ? (
-        <EmptyState>{text ? "Лиды не найдены." : archived ? "В архиве нет переводов." : "В этой очереди нет лидов."}</EmptyState>
+        <EmptyState>{text || Object.values(dayFilters).some(Boolean) ? "По этим фильтрам лидов нет." : "В этой очереди нет лидов."}</EmptyState>
       ) : (
         <div className="lg:overflow-x-auto lg:rounded-xl lg:border lg:border-border lg:bg-surface lg:shadow-soft">
           <table className="data-table max-lg:block">
@@ -212,21 +230,23 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
                 <th>Клиент / источник</th>
                 <th>Телефон</th>
                 <th>Заметка и итог</th>
-                <th>Менеджер / {archived ? "создан" : "назначен"}</th>
-                <th>{archived ? "Результат" : "Статус / перезвон"}</th>
-                {!archived ? <th>20 минут</th> : null}
+                <th>Менеджер / {archiveOnly ? "создан" : "назначен"}</th>
+                <th>{archiveOnly ? "Результат" : "Статус / перезвон"}</th>
+                {!archiveOnly ? <th>20 минут</th> : null}
                 <th>Действия</th>
               </tr>
             </thead>
             <tbody className="max-lg:grid max-lg:gap-2">
-              {matches.slice(0, limit).map((lead) => {
+              {grouped.slice(0, limit).map(({ lead, day, first, counts }) => {
+                const archived = isClosed(lead);
                 const tel = phoneToTelHref(lead.phone);
                 const overdue = !archived && dueAt(lead) < now;
                 const needsOwner = !archived && (lead.pool_needs_attention || !lead.assigned_manager_id);
                 const phone = formatPhoneDisplay(lead.phone);
                 return (
+                  <Fragment key={lead.id}>
+                  {first && <LeadDayRow day={day} today={today} counts={counts} columns={archiveOnly ? 6 : 7} />}
                   <tr
-                    key={lead.id}
                     id={`lead-${lead.id}`}
                     aria-current={lead.id === target ? "true" : undefined}
                     style={lead.id === target ? { outline: "2px solid currentColor", outlineOffset: -2 } : undefined}
@@ -271,9 +291,9 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
                         </span>
                       ) : null}
                     </td>
-                    {!archived ? (
+                    {!archiveOnly ? (
                       <td className="font-medium tabular-nums max-lg:col-start-2 max-lg:row-start-1 max-lg:text-right">
-                        <LeadTimer lead={lead} />
+                        {archived ? "Закрыт" : <LeadTimer lead={lead} />}
                       </td>
                     ) : null}
                     <td className="max-lg:col-span-2 max-lg:row-start-5">
@@ -297,6 +317,7 @@ function Queue({ actions }: { actions?: (lead: Lead) => ReactNode }) {
                       </div>
                     </td>
                   </tr>
+                  </Fragment>
                 );
               })}
             </tbody>

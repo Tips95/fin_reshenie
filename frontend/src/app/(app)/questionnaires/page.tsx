@@ -5,7 +5,9 @@ import { useMoscowToday } from "@/lib/useMoscowToday";
 import { useQuestionnaireList } from "@/modules/questionnaires/useLeadPool";
 import { OfficeAppointment } from "@/modules/questionnaires/OfficeAppointment";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { emptyLeadFilters, groupLeadDays, matchesLead } from "@/lib/lead-days";
+import { LeadDayFilters, LeadDayRow } from "@/modules/questionnaires/LeadDays";
+import { Fragment, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -98,6 +100,7 @@ function QuestionnairesPageContent() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [listPage, setListPage] = useState(1);
+  const [dayFilters, setDayFilters] = useState(emptyLeadFilters);
   const [handoffId, setHandoffId] = useState<string | null>(null);
   const [openLeadId, setOpenLeadId] = useState<string | null>(null);
   const LIST_PAGE_SIZE = 50;
@@ -211,9 +214,13 @@ function QuestionnairesPageContent() {
     })();
   }, [canAssign]);
 
+  const matchingDays = useMemo(
+    () => items.filter(item => matchesLead(item, dayFilters)),
+    [items, dayFilters],
+  );
   const counts = useMemo(() => {
     const next: Record<StatusFilter, number> = {
-      all: items.length,
+      all: matchingDays.length,
       due: 0,
       appointment: 0,
       new: 0,
@@ -222,21 +229,19 @@ function QuestionnairesPageContent() {
       unqualified: 0,
       converted: 0,
     };
-    for (const item of items) {
+    for (const item of matchingDays) {
       next[item.lead_status] += 1;
       if (isLeadCallbackDue(item, today)) next.due += 1;
       if (isLeadAppointmentDue(item, today)) next.appointment += 1;
     }
     return next;
-  }, [items, today]);
+  }, [matchingDays, today]);
 
   const filteredItems = useMemo(
-    () =>
-      items
-        .filter((item) => matchesStatus(item, statusFilter, today))
-        .slice()
-        .sort((left, right) => right.created_at.localeCompare(left.created_at)),
-    [items, statusFilter, today],
+    () => groupLeadDays(matchingDays
+      .filter(item => matchesStatus(item, statusFilter, today))
+      .sort((left, right) => right.created_at.localeCompare(left.created_at))),
+    [matchingDays, statusFilter, today],
   );
 
   const listTotalPages = Math.max(1, Math.ceil(filteredItems.length / LIST_PAGE_SIZE));
@@ -315,6 +320,9 @@ function QuestionnairesPageContent() {
         </div>
       ) : null}
 
+      <LeadDayFilters leads={items} today={today} value={dayFilters} fixedDay={createdOn}
+        ready={Boolean(list.data)} onChange={next => { setDayFilters(next); setListPage(1); }} />
+
       <div className="flex flex-wrap items-center gap-2">
         {STATUS_FILTERS.slice(0, 3).map((filter) => {
           const active = statusFilter === filter.value;
@@ -374,16 +382,18 @@ function QuestionnairesPageContent() {
           <Input
             type="date"
             value={createdOn}
-            max={new Date().toISOString().slice(0, 10)}
+            max={today}
             onChange={(event) => {
               const value = event.target.value;
+              setDayFilters(prev => ({ ...prev, from: "", to: "" }));
               patchQuery({
                 created_on: value,
                 created_by: value ? createdBy : "",
                 manager_id: value ? "" : assignedManager,
               });
             }}
-            title="Дата заведения"
+            placeholder="Дата по автору"
+            title="Дата заведения для фильтра по автору"
           />
         ) : null}
         {canAssign ? (
@@ -431,7 +441,7 @@ function QuestionnairesPageContent() {
             : "Здесь пусто. Заводите лид сразу, как набрали номер — даже если разговор не состоялся."}
         </EmptyState>
       ) : filteredItems.length === 0 ? (
-        <EmptyState>В этом статусе сейчас никого нет.</EmptyState>
+        <EmptyState>По этим фильтрам лидов нет.</EmptyState>
       ) : (
         <div className="overflow-x-auto lg:rounded-lg lg:border lg:border-border lg:bg-surface lg:shadow-soft">
           <table className="data-table table-cards text-xs">
@@ -449,15 +459,16 @@ function QuestionnairesPageContent() {
               </tr>
             </thead>
             <tbody>
-              {visibleItems.map((item) => {
+              {visibleItems.map(({ lead: item, day, counts, first }, index) => {
                 const callback = formatCallbackCell(item, today);
                 const due = callback.due || isLeadAppointmentDue(item, today);
                 const appointment = formatAppointmentCell(item, today);
                 const tel = phoneToTelHref(item.phone);
                 const phoneLabel = formatPhoneDisplay(item.phone);
                 return (
+                  <Fragment key={item.id}>
+                  {(first || index === 0) && <LeadDayRow day={day} today={today} counts={counts} columns={hideAmounts ? 8 : 9} />}
                   <tr
-                    key={item.id}
                     className={due ? "is-callback-due cursor-pointer" : "cursor-pointer"}
                     onDoubleClick={() => setOpenLeadId(item.id)}
                     title="Клик по имени или двойной клик — анкета"
@@ -554,6 +565,7 @@ function QuestionnairesPageContent() {
                       )}
                     </td>
                   </tr>
+                  </Fragment>
                 );
               })}
             </tbody>

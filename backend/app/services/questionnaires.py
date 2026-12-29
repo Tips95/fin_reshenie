@@ -1028,6 +1028,8 @@ def list_pool_leads(
     user: User,
     *,
     active_only: bool = False,
+    closed_only: bool = False,
+    created_on: date | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[ClientQuestionnaire]:
@@ -1064,16 +1066,24 @@ def list_pool_leads(
         .where(
             ClientQuestionnaire.organization_id == user.organization_id,
             ClientQuestionnaire.pool_intake.is_(True),
-            ClientQuestionnaire.lead_status != LeadStatus.UNQUALIFIED,
             ClientQuestionnaire.archived_at.is_(None),
         )
         .order_by(ClientQuestionnaire.created_at.desc(), ClientQuestionnaire.id.desc())
     )
-    if active_only:
-        stmt = stmt.where(
-            ClientQuestionnaire.lead_status != LeadStatus.CONVERTED,
-            ClientQuestionnaire.client_id.is_(None),
-        )
+    if created_on is not None:
+        start, end = local_day_bounds(created_on)
+        stmt = stmt.where(ClientQuestionnaire.created_at >= start, ClientQuestionnaire.created_at < end)
+    closed = or_(
+        ClientQuestionnaire.lead_status.in_((LeadStatus.CONVERTED, LeadStatus.UNQUALIFIED)),
+        ClientQuestionnaire.client_id.is_not(None),
+        ClientQuestionnaire.civil_case_id.is_not(None),
+    )
+    if closed_only:
+        stmt = stmt.where(closed)
+    elif active_only:
+        stmt = stmt.where(~closed)
+    else:
+        stmt = stmt.where(ClientQuestionnaire.lead_status != LeadStatus.UNQUALIFIED)
     if user.role == UserRole.MANAGER:
         stmt = stmt.where(ClientQuestionnaire.assigned_manager_id == user.id)
     return list(db.scalars(stmt.offset(offset).limit(limit)).all())

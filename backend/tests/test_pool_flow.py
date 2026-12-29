@@ -460,6 +460,31 @@ def test_manual_assign_close_and_reopen_keep_separate_history(db, team):
     assert [row.release_reason for row in history] == ["timeout", "unqualified", None]
 
 
+def test_daily_pool_keeps_accepted_and_closed_leads_in_their_moscow_day(db, team):
+    operator, manager, owner = team
+    previous = new_lead(db, operator)
+    leads.pin_pool_lead(db, manager, previous.id)
+    leads.mark_questionnaire_unqualified(db, manager, previous.id, QuestionnaireUnqualifyRequest(reason="Отказ"))
+    accepted = new_lead(db, operator, "+79280001134")
+    leads.pin_pool_lead(db, manager, accepted.id)
+    pending = new_lead(db, operator, "+79280001135")
+    boundary = datetime(2026, 12, 27, 21, tzinfo=timezone.utc)
+    previous.created_at = boundary - timedelta(seconds=1)
+    accepted.created_at = boundary
+    pending.created_at = boundary + timedelta(seconds=1)
+    db.commit()
+    day = date(2026, 12, 28)
+    rows = get_pool_leads(manager, db, active_only=True, created_on=day)
+    assert [row.id for row in rows] == [pending.id, accepted.id]
+    assert not rows[0].pool_accepted_at and rows[1].pool_accepted_at and not rows[1].call_attempts
+    assert not get_pool_leads(owner, db, closed_only=True, created_on=day)
+    closed = get_pool_leads(owner, db, closed_only=True, created_on=day - timedelta(days=1))
+    assert len(closed) == 1 and closed[0].id == previous.id and closed[0].pool_accepted_at
+    stranger = staff(db, UserRole.MANAGER, "Другой", owner.organization)
+    assert not get_pool_leads(stranger, db, closed_only=True)
+    assert not get_pool_leads(stranger, db, active_only=True, created_on=day)
+
+
 def test_pool_list_one_read_no_deadline_processing_and_callback(db, team):
     operator, manager, owner = team
     item = new_lead(db, operator)

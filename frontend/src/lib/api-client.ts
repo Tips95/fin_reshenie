@@ -842,6 +842,8 @@ export const questionnairesApi = {
   remove: (id: string) => apiFetch<void>(`/questionnaires/${id}`, { method: "DELETE" }),
   pool: (activeOnly = false) =>
     apiFetch<QuestionnaireBrief[]>(`/questionnaires/pool${activeOnly ? "?active_only=true" : ""}`),
+  closedPool: (day?: string) =>
+    apiFetch<QuestionnaireBrief[]>(`/questionnaires/pool?closed_only=true${day ? `&created_on=${day}` : ""}`),
   poolStats: () => apiFetch<PoolManagerStat[]>("/questionnaires/pool/stats"),
   leadReport: (params: { date_from: string; date_to: string; source?: string }) =>
     apiFetch<LeadReport>(`/lead-report?${new URLSearchParams(params)}`),

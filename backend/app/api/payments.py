@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import get_current_active_user, require_owner
 from app.core.database import get_db
 from app.models.client import Client
-from app.models.enums import AuditAction, UserRole
+from app.models.enums import AuditAction, ClientStatus, EngagementStage, UserRole
 from app.models.organization import Organization
 from app.models.payment import Payment
 from app.models.user import User
@@ -23,6 +23,7 @@ from app.services.audit import log_audit
 from app.services.cash_day import notify_cash_correction
 from app.services.green_api import GreenApiError, GreenApiNotConfiguredError, send_file_message
 from app.services.installment_schedule import lock_finances
+from app.services.notifications import notify_first_contract_payment
 from app.services.payment_sync import PaymentLedger
 from app.services.receipt_pdf import (
     ReceiptData,
@@ -100,8 +101,16 @@ def create_payment(
     payment = Payment(
         id=uuid4(), created_by=current_user.id, operation_hash=fingerprint, **payload.model_dump(),
     )
+    # Под блокировкой клиента, до добавления новой операции в реестр.
+    ledger = PaymentLedger(db, client.id)
+    first_receipt = (
+        not payload.is_refund
+        and client.engagement_stage == EngagementStage.BANKRUPTCY
+        and client.status != ClientStatus.CANCELLED
+        and not any(not p.is_refund for p in ledger.payments.values())
+    )
     try:
-        PaymentLedger(db, client.id).apply(
+        ledger.apply(
             db, payment, user=current_user, amount=payload.amount, payment_date=payload.payment_date,
         )
     except IntegrityError:
@@ -113,6 +122,8 @@ def create_payment(
 
     from app.services.funnel import _first_payment_already_recorded, complete_first_payment_tasks
 
+    if first_receipt:
+        notify_first_contract_payment(db, client, current_user, payment.payment_date)
     if not payload.is_refund and _first_payment_already_recorded(db, payload.client_id):
         complete_first_payment_tasks(
             db,

@@ -8,7 +8,7 @@ export type ClientListSortField =
 
 export type ClientListSortDir = "asc" | "desc";
 
-export type CollectionViewFilter = "active" | "handed" | "problem" | "review" | "paid" | "converted" | "all";
+export type CollectionViewFilter = "active" | "handed" | "problem" | "review" | "paid" | "first_payment" | "converted" | "all";
 
 export type ClientListFilters = {
   status: string;
@@ -42,6 +42,7 @@ const COLLECTION_VIEWS = new Set<CollectionViewFilter>([
   "review",
   "active",
   "paid",
+  "first_payment",
   "converted",
   "all",
 ]);

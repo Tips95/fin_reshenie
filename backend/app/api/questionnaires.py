@@ -233,10 +233,15 @@ def get_pool_leads(
     current_user: User = Depends(_require_lead_user),
     db: Session = Depends(get_db),
     active_only: bool = False,
+    closed_only: bool = False,
+    created_on: date | None = None,
     limit: Annotated[int | None, Query(ge=1, le=500)] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[QuestionnaireBrief]:
-    items = list_pool_leads(db, current_user, active_only=active_only, limit=limit, offset=offset)
+    items = list_pool_leads(
+        db, current_user, active_only=active_only, closed_only=closed_only,
+        created_on=created_on, limit=limit, offset=offset,
+    )
     return [to_questionnaire_brief(item, pool_list=True) for item in items]
 
 
