@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     get_current_active_user,
+    require_collector,
     require_owner,
     require_owner_or_manager,
     require_overdue_staff,
@@ -301,7 +302,7 @@ def reschedule_payment_dates(
     client_id: UUID,
     plan_id: UUID,
     payload: RescheduleRequest,
-    current_user: User = Depends(require_schedule_editor),
+    current_user: User = Depends(require_collector),
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
     changed = reschedule_installments(db, current_user, client_id, plan_id, payload)

@@ -65,6 +65,7 @@ import {
   canEditPaymentSchedule,
   canManageClients,
   canWorkOverdues,
+  isCollector,
   isContractStaffRole,
 } from "@/lib/organization-features";
 
@@ -1951,6 +1952,16 @@ export default function ClientDetailPage() {
     );
   }
   const planContractTotal = detail?.installment_plan ? Number(detail.installment_plan.total_amount) : 0;
+  const scheduleDescription = () => {
+    if (!canEditSchedule) return "Раскройте, чтобы посмотреть помесячный график";
+    if (isCollector(user)) return "Нажмите на платёж для правки. Для смены числа ежемесячных взносов выберите «Перенести график».";
+    if (schedule.some(item => item.agreed_day)) {
+      return "Нажмите платёж, чтобы изменить сумму или дату. Согласованные даты следующих взносов сохранятся.";
+    }
+    return detail?.installment_plan?.pricing_tier_id == null
+      ? "Нажмите платёж, чтобы изменить сумму или дату. Следующие даты сразу перестроятся по порядку"
+      : "1-й месяц = дата договора. Изменение даты сдвигает следующие месяцы на 30-е";
+  };
   const draftPlannedTotal = computeScheduleDraftPlannedTotal(schedule, scheduleDraft);
   const effectiveScheduleContract = Number(scheduleContractDraft) || planContractTotal;
   const contractDraftDirty =
@@ -2961,11 +2972,7 @@ export default function ClientDetailPage() {
             id="section-schedule"
             className={cn(CLIENT_SECTION_CLASS, "border-t-4 border-t-brand-600")}
             title="График платежей"
-            description={
-              canEditSchedule
-                ? "Нажмите на платёж для правки. Чтобы выбрать одно число для всех будущих взносов, перенесите график."
-                : "Раскройте, чтобы посмотреть помесячный график"
-            }
+            description={scheduleDescription()}
             badge={
               <>
                 {schedule.length > 0 ? (

@@ -134,6 +134,28 @@ def test_stale_payment_wrong_date_and_role_fail_without_partial_changes(office):
     assert rows[2].due_date == date(2028, 1, 30)
 
 
+@pytest.mark.parametrize("role", [role for role in UserRole if role != UserRole.COLLECTOR])
+def test_bulk_reschedule_rejects_all_other_roles_without_writes(office, role):
+    office.user.role = role
+    office.client.assigned_manager_id = office.user.id
+    office.db.commit()
+    before = [(row.due_date, row.agreed_day, row.paid_amount) for row in office.rows]
+    assert office.api.post(office.path, json=request(office.rows[2:])).status_code == 403
+    office.db.expire_all()
+    assert [(row.due_date, row.agreed_day, row.paid_amount) for row in office.rows] == before
+    assert not office.db.scalars(select(AuditLog)).all()
+
+
+def test_owner_keeps_existing_manual_editor(office):
+    office.user.role = UserRole.OWNER
+    response = office.api.patch(f"/{office.rows[3].id}", json={"due_date": "2028-03-10"})
+    assert response.status_code == 200, response.text
+    office.db.expire_all()
+    assert office.rows[3].due_date == date(2028, 3, 10)
+    assert office.rows[4].due_date == date(2028, 4, 30)
+    assert all(row.agreed_day is None for row in office.rows)
+
+
 def test_first_installment_and_deferral_require_explicit_confirmation(office):
     db, rows = office.db, office.rows
     first = rows[0]

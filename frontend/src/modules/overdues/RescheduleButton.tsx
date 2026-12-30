@@ -5,6 +5,8 @@ import { Button, FormField, Input, Modal, Select } from "@/components/ui";
 import { ApiRequestError, clientsApi, scheduleApi } from "@/lib/api-client";
 import { addDaysIsoDate, effectiveDueDate, formatDate, formatPayout, formatShortName, pluralRu, todayIsoDate } from "@/lib/format";
 import { canMovePayment, previewReschedule } from "@/lib/reschedule";
+import { isCollector } from "@/lib/organization-features";
+import { useAuth } from "@/modules/auth/AuthProvider";
 import type { ClientDetail, PaymentScheduleItem } from "@/lib/types";
 
 function cents(row: Pick<PaymentScheduleItem, "planned_amount" | "paid_amount">) {
@@ -17,6 +19,7 @@ export function RescheduleButton({ clientId, client, disabled, onSaved }: {
   disabled: boolean;
   onSaved: (message: string) => void;
 }) {
+  const { user } = useAuth();
   const [detail, setDetail] = useState<ClientDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -33,7 +36,7 @@ export function RescheduleButton({ clientId, client, disabled, onSaved }: {
     }
   }
 
-  if (client && !client.payment_schedule.some(canMovePayment)) return null;
+  if (!isCollector(user) || (client && !client.payment_schedule.some(canMovePayment))) return null;
   return (
     <>
       <Button type="button" disabled={disabled || loading} onClick={open}>

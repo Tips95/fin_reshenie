@@ -84,6 +84,7 @@ require_payment_reminder_staff = require_roles(
 )
 # Редактирование графика платежей (с записью в журнал аудита).
 require_schedule_editor = require_overdue_staff
+require_collector = require_roles(UserRole.COLLECTOR)
 require_legal_staff = require_roles(
     UserRole.OWNER,
     UserRole.MANAGER,

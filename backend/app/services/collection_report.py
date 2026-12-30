@@ -135,7 +135,7 @@ def collection_report(db: Session, user: User, start: date, end: date) -> Collec
             AuditLog.changed_at >= start_at,
             AuditLog.field_name.in_((
                 "small_remainder_carried", "planned_amount", "due_date", "deferred_until",
-            "overdue_waived", "month_number", "agreed_day",
+                "overdue_waived", "month_number", "agreed_day",
             )),
         )
     ))
