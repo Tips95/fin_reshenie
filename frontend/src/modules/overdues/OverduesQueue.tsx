@@ -17,6 +17,7 @@ import {
 } from "@/lib/format";
 import type { CollectionCallResult, OverdueInstallment, OverdueQueueItem } from "@/lib/types";
 import { CollectionEffectiveness } from "./CollectionEffectiveness";
+import { RescheduleButton } from "./RescheduleButton";
 import { clientDetailHref } from "@/lib/client-list-filters";
 import {
   consumeListRestore,
@@ -84,6 +85,7 @@ export function OverduesQueue() {
   const [totalOverdueAmount, setTotalOverdueAmount] = useState("0");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [scheduleMessage, setScheduleMessage] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [promiseDraft, setPromiseDraft] = useState("");
@@ -255,6 +257,11 @@ export function OverduesQueue() {
         <p className="text-xs text-muted">
           Оплачено {formatMoney(item.paid_amount)} из {formatMoney(item.planned_amount)}
         </p>
+        <RescheduleButton key={client.client_id} clientId={client.client_id} disabled={saving}
+          onSaved={message => {
+            setScheduleMessage(formatShortName(client.full_name) + " · " + message);
+            void load();
+          }} />
         <div>
           <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
             Результат звонка
@@ -424,6 +431,7 @@ export function OverduesQueue() {
 
       <CollectionEffectiveness />
       {error ? <p className="alert-danger">{error}</p> : null}
+      {scheduleMessage && <p className="alert-success" role="status">{scheduleMessage}</p>}
       {items.length === 0 ? (
         !error && <p className="alert-success">Просроченных платежей нет.</p>
       ) : (

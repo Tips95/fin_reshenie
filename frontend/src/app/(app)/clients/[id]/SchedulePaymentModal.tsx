@@ -82,7 +82,7 @@ function previewScheduleEdit(
     let cursor = nextDate;
     for (const row of ordered) {
       if (row.month_number <= item.month_number) continue;
-      cursor = addOneMonth(cursor);
+      cursor = row.agreed_day ? row.due_date : addOneMonth(cursor);
       dates.set(row.id, cursor);
     }
   }
@@ -208,7 +208,7 @@ export function SchedulePaymentModal({
       description={
         editor.mode === "create"
           ? "Платёж добавится следующим в графике"
-          : "После сохранения следующие даты сразу перестроятся по порядку"
+          : "Для смены числа во всём графике выберите «Перенести график»."
       }
     >
       <form
@@ -239,7 +239,7 @@ export function SchedulePaymentModal({
         </FormField>
         {edited && editor.dueDate && editor.dueDate !== edited.due_date ? (
           <p className="text-xs text-muted">
-            Следующие месяцы сдвинутся по порядку: каждый следующий — на 30-е число.
+            Следующие платежи без согласованного числа сдвинутся на 30-е или последний день февраля.
           </p>
         ) : null}
         {laterAdjustable ? (

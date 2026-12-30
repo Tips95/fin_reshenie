@@ -25,10 +25,10 @@ def schedule_due_date(start_date: date, month_number: int) -> date:
     return clamp_to_month_day(target.year, target.month, SUBSEQUENT_PAYMENT_DAY)
 
 
-def next_schedule_due_date(previous_due: date) -> date:
-    """Следующий месяц графика: 30-е (или последний день февраля)."""
+def next_schedule_due_date(previous_due: date, agreed_day: int | None = None) -> date:
+    """Всегда от исходного числа, чтобы февраль не сдвигал март."""
     target = previous_due + relativedelta(months=1)
-    return clamp_to_month_day(target.year, target.month, SUBSEQUENT_PAYMENT_DAY)
+    return clamp_to_month_day(target.year, target.month, agreed_day or SUBSEQUENT_PAYMENT_DAY)
 
 
 def effective_due_date(schedule: PaymentSchedule) -> date:
@@ -64,15 +64,17 @@ def schedule_remainder(schedule: PaymentSchedule) -> Decimal:
     return diff if diff > Decimal("0.00") else Decimal("0.00")
 
 
+def schedule_deadline(schedule: PaymentSchedule) -> date:
+    due = effective_due_date(schedule)
+    return due if getattr(schedule, "agreed_day", None) else payment_window_end(due)
+
+
 def is_schedule_overdue(schedule: PaymentSchedule, today: date) -> bool:
+    if today <= schedule_deadline(schedule):
+        return False
     if schedule.overdue_waived:
         return False
     if schedule_remainder(schedule) <= Decimal("0.00"):
-        return False
-
-    due = effective_due_date(schedule)
-    grace_end = payment_window_end(due)
-    if today <= grace_end:
         return False
 
     if schedule.status == PaymentScheduleStatus.OVERDUE:
@@ -85,5 +87,4 @@ def is_schedule_overdue(schedule: PaymentSchedule, today: date) -> bool:
 def schedule_overdue_days(schedule: PaymentSchedule, today: date) -> int:
     if not is_schedule_overdue(schedule, today):
         return 0
-    grace_end = payment_window_end(effective_due_date(schedule))
-    return max((today - grace_end).days, 1)
+    return (today - schedule_deadline(schedule)).days

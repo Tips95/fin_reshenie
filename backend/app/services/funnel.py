@@ -78,7 +78,10 @@ def _overdue_escalation_tier(days: int) -> int:
     return 0
 
 
-def _build_task_title(client_name: str, overdue_days: int, schedule_due: date) -> str:
+def _build_task_title(client_name: str, overdue_days: int, schedule: PaymentSchedule) -> str:
+    schedule_due = effective_due_date(schedule)
+    if getattr(schedule, "agreed_day", None):
+        return f"Связаться с {client_name} · просрочка {overdue_days} дн. · срок {schedule_due:%d.%m.%Y}"
     window_end = payment_window_end(schedule_due)
     month_label = schedule_due.strftime("%m.%Y")
     return (
@@ -350,7 +353,7 @@ def reconcile_overdue_tasks(
             amount = f" · {schedule.promised_amount} ₽" if schedule.promised_amount else ""
             title = f"{action} к {promise:%d.%m.%Y}{amount}: {client.full_name}"
         else:
-            title = _build_task_title(client.full_name, overdue_days, effective_due_date(schedule))
+            title = _build_task_title(client.full_name, overdue_days, schedule)
 
         existing = tasks_by_schedule.get(schedule.id)
         handled = latest_handled_tasks.get(schedule.id)
@@ -431,7 +434,7 @@ def _task_to_response(
         schedule_due = effective_due_date(schedule)
         data.schedule_due_date = schedule_due
         data.remainder_amount = schedule_remainder(schedule)
-        data.payment_window_label = (
+        data.payment_window_label = schedule_due.strftime("%d.%m.%Y") if getattr(schedule, "agreed_day", None) else (
             f"25–{payment_window_end(schedule_due).day:02d} "
             f"{schedule_due.strftime('%m.%Y')}"
         )

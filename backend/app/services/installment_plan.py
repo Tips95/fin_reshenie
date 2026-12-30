@@ -106,12 +106,13 @@ def update_installment_plan_total_amount(
             target.paid_date = None
     else:
         last = schedules[-1]
-        due_date = next_schedule_due_date(last.due_date)
+        due_date = next_schedule_due_date(last.due_date, last.agreed_day)
         schedules.append(
             PaymentSchedule(
                 installment_plan_id=plan.id,
                 month_number=last.month_number + 1,
                 due_date=due_date,
+                agreed_day=last.agreed_day,
                 planned_amount=delta,
                 paid_amount=Decimal("0.00"),
                 status=PaymentScheduleStatus.PENDING,

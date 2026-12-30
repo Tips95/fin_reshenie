@@ -308,6 +308,7 @@ export interface PaymentScheduleItem {
   installment_plan_id: string;
   month_number: number;
   due_date: string;
+  agreed_day?: number | null;
   planned_amount: string;
   paid_amount: string;
   paid_date: string | null;

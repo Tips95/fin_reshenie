@@ -81,7 +81,7 @@ export default function TasksPage() {
     <div className="page-stack">
       <PageHeader
         title="Задачи и воронка"
-        subtitle="Звонки по просрочкам: клиенты платят с 25 числа до конца месяца"
+        subtitle="Сроки звонков учитывают график клиента и обещания об оплате"
       />
 
       {error && (

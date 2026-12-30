@@ -105,6 +105,7 @@ def ensure_schema_updates() -> None:
     if engine.dialect.name == "sqlite":
         LeadDistribution.__table__.create(engine, checkfirst=True)
         SalaryAssignment.__table__.create(engine, checkfirst=True)
+        _add_missing_columns("payment_schedule", [("agreed_day", "SMALLINT")])
         OperationReceipt.__table__.create(engine, checkfirst=True)
         AuditDetail.__table__.create(engine, checkfirst=True)
         BankruptcyRequest.__table__.create(engine, checkfirst=True)

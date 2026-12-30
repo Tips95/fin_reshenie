@@ -40,7 +40,7 @@ from app.services.overdues import clients_overdue_summaries, total_overdue_amoun
 from app.services.phone import month_bounds
 from app.services.payroll import monthly_budget
 from app.core.time import local_today
-from app.services.schedule_dates import effective_due_date
+from app.services.schedule_dates import effective_due_date, is_schedule_overdue
 
 
 def _month_bounds(today: date) -> tuple[date, date]:
@@ -236,7 +236,7 @@ def get_dashboard_summary(
     *,
     month: str | None = None,
 ) -> DashboardSummary:
-    today = date.today()
+    today = local_today()
     period_month, month_start, month_end, is_current_month = _resolve_period(month, today)
 
     if user.role == UserRole.OPERATOR:
@@ -357,11 +357,12 @@ def get_dashboard_summary(
             total_remainder += remainder
 
             due = effective_due_date(item)
-            if month_start <= due <= month_end:
+            if month_start <= due <= month_end and not (
+                is_current_month and _client_id in overdue_summaries and is_schedule_overdue(item, today)
+            ):
                 expected_this_month += remainder
 
-    # В текущем месяце «ожидается» и «просрочка» не пересекаются: платёж
-    # становится просроченным только после конца месяца срока.
+    # Взносы с согласованным числом могут перейти в просрочку в этом же месяце.
     collectable_by_month_end = (
         expected_this_month + overdue_amount
         if is_current_month

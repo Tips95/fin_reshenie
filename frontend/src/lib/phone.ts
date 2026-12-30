@@ -44,15 +44,15 @@ export function ensurePhonePrefix(value: string): string {
   return limitPhoneLength(`${PHONE_PREFIX}${digits}`);
 }
 
-/** Следующий платёж графика: 30-е следующего месяца (в феврале — последний день). */
-export function addOneMonth(dateStr: string): string {
+/** Сохраняем согласованное число, даже если предыдущий месяц был коротким. */
+export function addOneMonth(dateStr: string, agreedDay?: number | null): string {
   const [yearStr, monthStr] = dateStr.split("-");
   const year = Number(yearStr);
   const month = Number(monthStr);
   const nextYear = month === 12 ? year + 1 : year;
   const nextMonth = month === 12 ? 1 : month + 1;
   const lastDay = new Date(nextYear, nextMonth, 0).getDate();
-  const day = Math.min(30, lastDay);
+  const day = Math.min(agreedDay ?? 30, lastDay);
   return `${nextYear}-${String(nextMonth).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 

@@ -1031,6 +1031,11 @@ export const expensesApi = {
 };
 
 export const scheduleApi = {
+  reschedule: (clientId: string, planId: string, data: import("./reschedule").RescheduleRequest) =>
+    apiFetch<{ changed: number }>(`/payment-schedule/${clientId}/installment-plans/${planId}/reschedule`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }).then(receiptChanged),
   defer: (scheduleId: string, data: { deferred_until: string; comment: string }) =>
     apiFetch<PaymentScheduleItem>(`/payment-schedule/${scheduleId}/defer`, {
       method: "POST",

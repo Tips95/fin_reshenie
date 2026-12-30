@@ -85,6 +85,7 @@ import dynamic from "next/dynamic";
 import { CaseProgress } from "@/modules/clients/DocumentFolder";
 import { ClientSummary } from "./ClientSummary";
 import type { ScheduleEditorState } from "./SchedulePaymentModal";
+import { RescheduleButton } from "@/modules/overdues/RescheduleButton";
 
 const SchedulePaymentModal = dynamic(() => import("./SchedulePaymentModal").then(mod => mod.SchedulePaymentModal), {
   loading: () => <LoadingState text="Загрузка редактора…" />,
@@ -175,6 +176,10 @@ function cascadeDueDatesFrom(
     const current = getScheduleEditValues(anchor, edits);
     edits[anchor.id] = { ...current, due_date: anchorDate };
     for (const item of visible.slice(anchorIndex + 1)) {
+      if (item.agreed_day) {
+        cursor = item.due_date;
+        continue;
+      }
       cursor = addOneMonth(cursor);
       const values = getScheduleEditValues(item, edits);
       edits[item.id] = { ...values, due_date: cursor };
@@ -1105,7 +1110,7 @@ export default function ClientDetailPage() {
       paidAmount: 0,
       amount: last ? formatAmountInput(last.planned_amount) : "15000",
       dueDate: last
-        ? addOneMonth(last.due_date)
+        ? addOneMonth(last.due_date, last.agreed_day)
         : client.installment_plan?.start_date ||
           client.contract_date ||
           new Date().toISOString().slice(0, 10),
@@ -1946,7 +1951,6 @@ export default function ClientDetailPage() {
     );
   }
   const planContractTotal = detail?.installment_plan ? Number(detail.installment_plan.total_amount) : 0;
-  const isManualInstallment = detail?.installment_plan?.pricing_tier_id == null;
   const draftPlannedTotal = computeScheduleDraftPlannedTotal(schedule, scheduleDraft);
   const effectiveScheduleContract = Number(scheduleContractDraft) || planContractTotal;
   const contractDraftDirty =
@@ -2959,11 +2963,7 @@ export default function ClientDetailPage() {
             title="График платежей"
             description={
               canEditSchedule
-                ? canEditContractTotal
-                  ? isManualInstallment
-                    ? "Нажмите платёж, чтобы изменить сумму или дату. Следующие даты сразу перестроятся по порядку"
-                    : "1-й месяц = дата договора. Изменение даты сдвигает следующие месяцы на 30-е"
-                  : "Сумму и дату меняйте во всплывающем окне. Сдвиг даты переносит следующие платежи"
+                ? "Нажмите на платёж для правки. Чтобы выбрать одно число для всех будущих взносов, перенесите график."
                 : "Раскройте, чтобы посмотреть помесячный график"
             }
             badge={
@@ -3014,7 +3014,10 @@ export default function ClientDetailPage() {
               </div>
             ) : null}
             {canEditSchedule && detail?.installment_plan ? (
-              <div className="mb-2 flex justify-end">
+              <div className="mb-2 flex flex-wrap justify-end gap-2">
+                <RescheduleButton key={detail.id} clientId={detail.id} client={detail}
+                  disabled={paymentBusy || scheduleSaving || contractScheduleDirty}
+                  onSaved={message => { showToast(message); void refreshClient(); }} />
                 <Button type="button" variant="secondary" onClick={openNewSchedulePayment}>
                   + Добавить платёж
                 </Button>
@@ -3158,6 +3161,7 @@ export default function ClientDetailPage() {
                                 )}
                               </div>
                             )}
+                            {item.agreed_day && <p className="text-[11px] text-brand-700">По договорённости</p>}
                           </td>
                           <td data-label="План" className="text-right">
                             {canEditSchedule && !markedForDelete ? (
@@ -3444,6 +3448,7 @@ export default function ClientDetailPage() {
                             <Badge tone={scheduleTone(item.status)}>
                               {statusLabel(item.status)}
                             </Badge>
+                            {item.agreed_day && <Badge>По договорённости</Badge>}
                             {(item.overdue_waived || markedForWaive) && (
                               <span className="text-[11px] text-muted">
                                 {markedForWaive ? "Снятие проср." : "Проср. снята"}

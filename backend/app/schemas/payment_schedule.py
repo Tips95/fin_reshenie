@@ -15,6 +15,7 @@ class PaymentScheduleResponse(BaseModel):
     installment_plan_id: UUID
     month_number: int
     due_date: date
+    agreed_day: int | None = None
     planned_amount: Decimal
     paid_amount: Decimal
     paid_date: date | None
@@ -52,3 +53,29 @@ class PaymentScheduleUpdate(BaseModel):
 class PaymentScheduleCreate(BaseModel):
     planned_amount: Decimal = Field(gt=0, decimal_places=2)
     due_date: date | None = None
+
+
+class RescheduleRow(BaseModel):
+    """The row the employee saw, including the proposed effective date."""
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    month_number: int
+    due_date: date
+    deferred_until: date | None
+    agreed_day: int | None
+    planned_amount: Decimal
+    paid_amount: Decimal
+    status: PaymentScheduleStatus
+    new_due_date: date
+
+
+class RescheduleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_id: UUID
+    first_month: date
+    day: int = Field(ge=1, le=31, strict=True)
+    include_overdue: bool = False
+    replace_deferrals: bool = False
+    rows: list[RescheduleRow] = Field(min_length=1)

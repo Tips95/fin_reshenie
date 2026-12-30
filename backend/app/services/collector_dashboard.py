@@ -20,7 +20,7 @@ from app.schemas.collector_dashboard import (
 from app.services.access import apply_client_visibility_filter
 from app.services.dashboard import _resolve_period
 from app.services.overdues import clients_overdue_summaries, total_overdue_amount
-from app.services.schedule_dates import effective_due_date, schedule_remainder
+from app.services.schedule_dates import effective_due_date, is_schedule_overdue, schedule_remainder
 
 PREVIEW_LIMIT = 8
 
@@ -52,6 +52,7 @@ def get_collector_dashboard(
 
     clients_by_id = {client.id: client for client in clients}
     client_ids = list(clients_by_id.keys())
+    summaries = clients_overdue_summaries(db, client_ids, today=today)
 
     expected_this_month = Decimal("0.00")
     due_rows: list[CollectorDueMonthItem] = []
@@ -67,7 +68,9 @@ def get_collector_dashboard(
         if remainder <= Decimal("0.00"):
             continue
         due = effective_due_date(schedule)
-        if month_start <= due <= month_end:
+        if month_start <= due <= month_end and not (
+            is_current_month and client_id in summaries and is_schedule_overdue(schedule, today)
+        ):
             expected_this_month += remainder
             client = clients_by_id.get(client_id)
             if client is not None:
@@ -98,7 +101,6 @@ def get_collector_dashboard(
         signed = -payment.amount if payment.is_refund else payment.amount
         collected_this_month += signed
 
-    summaries = clients_overdue_summaries(db, client_ids, today=today)
     overdue_amount = total_overdue_amount(summaries)
     clients_overdue = len(summaries)
     collectable_by_month_end = (

@@ -20,7 +20,7 @@ from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
 from app.schemas.overdue import CollectionMetrics, CollectionReport, ManagerCollectionMetrics
 from app.services.access import apply_client_visibility_filter
-from app.services.schedule_dates import effective_due_date, payment_window_end
+from app.services.schedule_dates import schedule_deadline
 
 ZERO = Decimal("0.00")
 
@@ -85,7 +85,7 @@ def _client_totals(
             for value in (paid[row.id], before[row.id], through_end[row.id])
         ):
             return None
-        last_day = payment_window_end(effective_due_date(row))
+        last_day = schedule_deadline(row)
         if row.overdue_waived or last_day >= end:
             continue
         outstanding = row.planned_amount - through_end[row.id]
@@ -135,7 +135,7 @@ def collection_report(db: Session, user: User, start: date, end: date) -> Collec
             AuditLog.changed_at >= start_at,
             AuditLog.field_name.in_((
                 "small_remainder_carried", "planned_amount", "due_date", "deferred_until",
-                "overdue_waived", "month_number",
+            "overdue_waived", "month_number", "agreed_day",
             )),
         )
     ))
@@ -145,7 +145,7 @@ def collection_report(db: Session, user: User, start: date, end: date) -> Collec
     excluded = 0
     verified = 0
     for client_id, rows in schedules.items():
-        if all(payment_window_end(effective_due_date(r)) >= end for r in rows) and not any(
+        if all(schedule_deadline(r) >= end for r in rows) and not any(
             r.id in changed for r in rows
         ):
             continue

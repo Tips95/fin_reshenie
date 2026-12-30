@@ -83,7 +83,8 @@ def _carry_plan_remainders(
                 new_month = PaymentSchedule(
                     installment_plan_id=schedule.installment_plan_id,
                     month_number=schedule.month_number + 1,
-                    due_date=next_schedule_due_date(schedule.due_date),
+                    due_date=next_schedule_due_date(schedule.due_date, schedule.agreed_day),
+                    agreed_day=schedule.agreed_day,
                     planned_amount=remainder,
                     paid_amount=Decimal("0.00"),
                     status=PaymentScheduleStatus.PENDING,
@@ -112,7 +113,7 @@ def _carry_plan_remainders(
 
 
 def _shift_following_due_dates(db: Session, schedule: PaymentSchedule) -> None:
-    """Следующие месяцы идут от изменённой даты: каждый следующий — 30-е очередного месяца."""
+    """Разовая правка не переносит платежи с отдельно согласованными сроками."""
     following = list(
         db.scalars(
             select(PaymentSchedule)
@@ -125,6 +126,9 @@ def _shift_following_due_dates(db: Session, schedule: PaymentSchedule) -> None:
     )
     previous = schedule.due_date
     for item in following:
+        if getattr(item, "agreed_day", None):
+            previous = item.due_date
+            continue
         previous = next_schedule_due_date(previous)
         item.due_date = previous
 
@@ -328,7 +332,7 @@ def update_schedule_item(
     if due_date is not None and due_date != schedule.due_date:
         schedule.due_date = due_date
         _shift_following_due_dates(db, schedule)
-        if schedule.month_number == 1:
+        if schedule.month_number == 1 and not getattr(schedule, "agreed_day", None):
             plan = schedule.installment_plan
             plan.start_date = due_date
             plan.client.contract_date = due_date
@@ -368,9 +372,10 @@ def add_schedule_month(
         )
     )
 
+    agreed_day = schedules[-1].agreed_day if schedules else None
     if due_date is None:
         if schedules:
-            due_date = next_schedule_due_date(schedules[-1].due_date)
+            due_date = next_schedule_due_date(schedules[-1].due_date, agreed_day)
         else:
             due_date = plan.start_date
 
@@ -379,6 +384,7 @@ def add_schedule_month(
         installment_plan_id=plan.id,
         month_number=month_number,
         due_date=due_date,
+        agreed_day=agreed_day,
         planned_amount=planned_amount,
         paid_amount=Decimal("0.00"),
         status=PaymentScheduleStatus.PENDING,

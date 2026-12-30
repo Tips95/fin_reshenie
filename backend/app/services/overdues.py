@@ -86,6 +86,7 @@ def schedule_to_response(
         installment_plan_id=schedule.installment_plan_id,
         month_number=schedule.month_number,
         due_date=schedule.due_date,
+        agreed_day=getattr(schedule, "agreed_day", None),
         planned_amount=schedule.planned_amount,
         paid_amount=schedule.paid_amount,
         paid_date=schedule.paid_date,

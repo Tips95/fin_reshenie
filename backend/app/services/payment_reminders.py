@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.time import local_today
 from app.models.client import Client
 from app.models.enums import ClientStatus
 from app.models.installment_plan import InstallmentPlan
@@ -161,7 +162,7 @@ def collect_reminder_candidates(
     *,
     month: str | None = None,
 ) -> tuple[str, list[_Candidate]]:
-    today = date.today()
+    today = local_today()
     period_month, month_start, month_end, _ = _resolve_period(month, today)
 
     clients = list(

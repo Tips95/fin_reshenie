@@ -151,6 +151,7 @@ export function auditFieldLabel(fieldName: string | null | undefined): string {
     operator_paid: "Выдача колл-центру",
     payroll_coverage: "Сверка окладов",
     due_date: "Дата платежа",
+    agreed_day: "Согласованное число оплаты",
     phone: "Телефон",
     deferred_until: "Отсрочка до",
     deferral_comment: "Комментарий отсрочки",

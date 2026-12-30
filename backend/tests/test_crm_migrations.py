@@ -71,3 +71,25 @@ def test_finance_upgrades_are_additive_and_repeatable():
         assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
         assert conn.exec_driver_sql("PRAGMA integrity_check").scalar() == "ok"
     engine.dispose()
+
+
+def test_agreed_day_leaves_existing_schedule_unchanged():
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    revision = ScriptDirectory.from_config(config).get_revision("a1b2c3d4e42")
+    assert revision.down_revision == "f0a1b2c3d41"
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE payment_schedule (id INTEGER PRIMARY KEY, due_date DATE NOT NULL, "
+            "paid_amount NUMERIC NOT NULL, planned_amount NUMERIC NOT NULL)"
+        )
+        conn.exec_driver_sql("INSERT INTO payment_schedule VALUES (1, '2026-03-05', 900, 1200)")
+        with Operations.context(MigrationContext.configure(conn)):
+            revision.module.upgrade()
+            revision.module.upgrade()
+        assert conn.exec_driver_sql("SELECT * FROM payment_schedule").all() == [
+            (1, "2026-03-05", 900, 1200, None)
+        ]
+        assert conn.exec_driver_sql("PRAGMA integrity_check").scalar() == "ok"
+    engine.dispose()

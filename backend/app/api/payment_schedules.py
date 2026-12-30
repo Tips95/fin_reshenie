@@ -24,6 +24,7 @@ from app.schemas.payment_schedule import (
     PaymentScheduleResponse,
     PaymentScheduleUpdate,
     PaymentScheduleWaiveOverdue,
+    RescheduleRequest,
 )
 from app.services.overdues import record_collection, schedule_to_response
 from app.services.access import (
@@ -34,6 +35,7 @@ from app.services.access import (
 )
 from app.services.audit import log_audit
 from app.services.payment_status import display_schedule_status, refresh_overdue_statuses
+from app.services.reschedule import reschedule_installments
 from app.services.schedule_management import (
     add_schedule_month,
     delete_schedule_item,
@@ -292,6 +294,19 @@ def create_payment_schedule_item(
     db.commit()
     db.refresh(item)
     return item
+
+
+@router.post("/{client_id}/installment-plans/{plan_id}/reschedule")
+def reschedule_payment_dates(
+    client_id: UUID,
+    plan_id: UUID,
+    payload: RescheduleRequest,
+    current_user: User = Depends(require_schedule_editor),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    changed = reschedule_installments(db, current_user, client_id, plan_id, payload)
+    db.commit()
+    return {"changed": changed}
 
 
 @router.get(

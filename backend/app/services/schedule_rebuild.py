@@ -27,6 +27,8 @@ def rebuild_schedule_dates_from_contract(db: Session, client: Client) -> int:
 
     updated = 0
     for schedule in schedules:
+        if getattr(schedule, "agreed_day", None):
+            continue
         new_due = schedule_due_date(client.contract_date, schedule.month_number)
         if schedule.due_date != new_due:
             schedule.due_date = new_due

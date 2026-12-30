@@ -22,6 +22,7 @@ from app.models.payment_schedule import PaymentSchedule
 from app.models.user import User
 from app.schemas.client import ClientDetailResponse
 from app.services.access import clients_overdue_map
+from app.core.time import local_today
 from app.services.schedule_dates import effective_due_date, is_schedule_overdue, schedule_remainder
 
 HEADER_FONT = Font(bold=True)
@@ -93,7 +94,7 @@ def clients_overdue_amounts(
     if not client_ids:
         return {}
 
-    check_date = today or date.today()
+    check_date = today or local_today()
     schedules_by_client: dict = {client_id: [] for client_id in client_ids}
     rows = db.execute(
         select(InstallmentPlan.client_id, PaymentSchedule)
