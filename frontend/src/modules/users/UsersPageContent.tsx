@@ -22,7 +22,7 @@ import {
 } from "@/components/ui";
 import { ApiRequestError, usersApi } from "@/lib/api-client";
 import { formatDate, statusLabel } from "@/lib/format";
-import { PHONE_PREFIX, formatPhoneDisplay, phoneToWhatsAppDigits } from "@/lib/phone";
+import { PHONE_PREFIX, phoneToWhatsAppDigits } from "@/lib/phone";
 import {
   collectErrors,
   filterPersonName,
@@ -799,56 +799,11 @@ export function UsersPageContent({ homeHref = "/" }: { homeHref?: string }) {
         )}
       </Card>
 
-      {agentUsers.length > 0 ? (
-        <Card>
-          <SectionTitle
-            title={`Удалённые менеджеры · ${agentUsers.length}`}
-            description="Не входят в штат. Куратор, заметки, выплаты и отключение — в разделе «Удалённые менеджеры»."
-            action={
-              <Link href="/agents" className="link-brand text-xs font-medium">
-                Открыть раздел
-              </Link>
-            }
-          />
-          <div className="overflow-x-auto">
-            <table className="data-table table-cards">
-              <thead>
-                <tr>
-                  <th>ФИО</th>
-                  <th>Email</th>
-                  <th>Телефон</th>
-                  <th>Статус</th>
-                  <th>Действия</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agentUsers.map((item) => (
-                  <tr key={item.id} className={!item.is_active ? "opacity-70" : undefined}>
-                    <td data-label="ФИО">
-                      <Link href={`/agents/${item.id}`} className="font-semibold text-brand-700">
-                        {item.full_name}
-                      </Link>
-                    </td>
-                    <td data-label="Email" className="text-muted">{item.email || "—"}</td>
-                    <td data-label="Телефон" className="text-muted">
-                      {item.phone ? formatPhoneDisplay(item.phone) : "—"}
-                    </td>
-                    <td data-label="Статус">
-                      <Badge tone={item.is_active ? "success" : "default"}>
-                        {item.is_active ? "Работает" : "Отключён"}
-                      </Badge>
-                      {item.is_active && <div className="mt-2"><RecoveryButton id={item.id} name={item.full_name} /></div>}
-                    </td>
-                    <td data-label="Действия">
-                      <Button type="button" size="sm" disabled={!!savingId} onClick={() => confirmTransfer(item)}>Перевести в штат</Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      ) : null}
+      {agentUsers.length > 0 && (
+        <Link href="/agents" className="flex items-center justify-between rounded-xl border border-border bg-surface p-4 link-brand">
+          <span>Удалённые менеджеры · {agentUsers.length}</span><span>Открыть список →</span>
+        </Link>
+      )}
     </div>
   );
 }

@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLeadQuery } from "@/modules/questionnaires/useLeadPool";
 
 import { LineIcon, type IconName } from "@/components/LineIcon";
 import { apiFetch } from "@/lib/api-client";
-import { formatMoney, formatMonthLabel, todayIsoDate } from "@/lib/format";
+import { formatMonthLabel, formatPayout, todayIsoDate } from "@/lib/format";
 import type { DashboardSummary } from "@/lib/types";
 
 type Overview = {
@@ -49,7 +49,7 @@ function MetricCard({ label, icon, value, hint, previous, money = true, danger =
         )}
       </div>
       <p className="mt-3 break-words text-[clamp(1rem,2vw,2rem)] font-bold leading-tight tracking-tight tabular-nums">
-        {money ? formatMoney(value) : value}
+        {money ? formatPayout(value) : value}
       </p>
       <p className="mt-1.5 text-xs text-muted">{hint}</p>
     </div>
@@ -89,8 +89,8 @@ function ReceiptChart({ data }: { data: Overview }) {
       </div>
       <div className="mt-3 flex flex-wrap gap-x-3 text-xs tabular-nums">
         <span className="text-blue-200">{day + 1} число</span>
-        <span className="font-semibold text-sky-300">{daily[day] == null ? "—" : formatMoney(daily[day])}</span>
-        <span className="text-blue-100">Ранее · {previous[day] == null ? "—" : formatMoney(previous[day])}</span>
+        <span className="font-semibold text-sky-300">{daily[day] == null ? "—" : formatPayout(daily[day])}</span>
+        <span className="text-blue-100">Ранее · {previous[day] == null ? "—" : formatPayout(previous[day])}</span>
       </div>
       <div className="relative mb-6 ml-16 mr-2 mt-5 h-40 focus-within:ring-2 focus-within:ring-sky-300 sm:h-48">
         {ticks.map(t => (
@@ -118,7 +118,7 @@ function ReceiptChart({ data }: { data: Overview }) {
           {daily[day] != null && <span className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-500" style={{ top: `${y(daily[day]) / 1.8}%` }} />}
         </div>
         <input aria-label="День месяца для сравнения поступлений" type="range" min={1} max={days} value={day + 1}
-          aria-valuetext={`${day + 1} число, ${daily[day] == null ? "нет данных" : formatMoney(daily[day])}`}
+          aria-valuetext={`${day + 1} число, ${daily[day] == null ? "нет данных" : formatPayout(daily[day])}`}
           className="absolute inset-0 h-full w-full cursor-crosshair opacity-0"
           onChange={e => setHover(Number(e.target.value) - 1)}
           onPointerMove={e => {
@@ -161,7 +161,7 @@ function Today({ data, tasks }: { data: Overview; tasks: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const items: [IconName, string, number, string][] = [
     ["inbox", "Не приняты менеджерами", data.pending, "/leads"],
-    ["calendar", "Не пришли на приём", data.missed, "/questionnaires?view=desk"],
+    ["calendar", "Не пришли на приём", data.missed, "/questionnaires?view=desk&tab=missed"],
   ];
   if (tasks) items.push(["check", "Просроченные задачи", data.late_tasks, "/tasks"]);
   return (
@@ -205,17 +205,33 @@ function Today({ data, tasks }: { data: Overview; tasks: boolean }) {
   );
 }
 
-export function OwnerOverview({ summary, tasks }: { summary: DashboardSummary; tasks: boolean }) {
+export function OwnerOverview({ summary, tasks, onReceiptsMismatch }: {
+  summary: DashboardSummary;
+  tasks: boolean;
+  onReceiptsMismatch: () => void;
+}) {
   const month = summary.period_month;
   const load = useCallback(() => apiFetch<Overview>(
     `/dashboard/overview?month=${encodeURIComponent(month)}`,
   ), [month]);
   const { data, error, refresh } = useLeadQuery(load, 60000);
   const view = data?.month === month ? data : null;
+  const receipts = Number(summary.cash_in_this_month);
+  const lastView = useRef<Overview | null>(null);
+  useEffect(() => {
+    if (!view) return;
+    // График обновляется раз в минуту, в том числе после оплат с другого устройства.
+    // При расхождении перечитываем тот из двух отчётов, который пришёл раньше.
+    const newGraph = view !== lastView.current;
+    lastView.current = view;
+    if (sum(view.daily) === receipts) return;
+    if (newGraph) onReceiptsMismatch();
+    else refresh();
+  }, [view, receipts, onReceiptsMismatch, refresh]);
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <MetricCard label="Поступления" icon="wallet" value={Number(summary.cash_in_this_month)}
+        <MetricCard label="Поступления" icon="wallet" value={receipts}
           previous={view ? sum(view.previous) : undefined} hint="С учётом возвратов" />
         <MetricCard label="Прибыль" icon="trend" value={Number(summary.net_profit_this_month)} hint="По банкротству" />
         <MetricCard label="Договоры" icon="file" value={summary.contracts_signed_this_month}

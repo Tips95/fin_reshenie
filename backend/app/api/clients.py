@@ -40,6 +40,7 @@ from app.services.access import (
     pricing_tier_not_found_message,
 )
 from app.services.audit import log_audit
+from app.services.payroll_marks import mark_client_commission
 from app.services.bankruptcy import is_recognized, on_client_change
 from app.services.client_list import (
     ClientSortField,
@@ -715,29 +716,7 @@ def _apply_manager_first_commission(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Менеджерские 10 000 ₽ учитываются только с октября 2026",
         )
-    if collected == client.manager_first_commission_collected:
-        return False
-
-    old_value = client.manager_first_commission_collected
-    client.manager_first_commission_collected = collected
-    if collected:
-        client.manager_first_commission_collected_at = datetime.now(timezone.utc)
-        client.manager_first_commission_collected_by = current_user.id
-    else:
-        client.manager_first_commission_collected_at = None
-        client.manager_first_commission_collected_by = None
-
-    log_audit(
-        db,
-        user=current_user,
-        entity_type="client",
-        entity_id=client.id,
-        action=AuditAction.UPDATE,
-        field_name="manager_first_commission_collected",
-        old_value=old_value,
-        new_value=collected,
-    )
-    return True
+    return mark_client_commission(db, current_user, client, "manager", collected)
 
 
 @router.patch("/{client_id}/manager-first-commission", response_model=ClientResponse)

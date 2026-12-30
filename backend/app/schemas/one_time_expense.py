@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class OneTimeExpenseCreate(BaseModel):
+    operation_id: UUID
     name: str = Field(min_length=1, max_length=255)
     amount: Decimal = Field(gt=0, decimal_places=2)
     period_month: date

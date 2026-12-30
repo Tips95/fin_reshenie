@@ -153,7 +153,10 @@ export function CallDeskBoard({
   const { user } = useAuth();
   const [search, setSearch] = useState("");
   const params = useSearchParams();
-  const [tab, setTab] = useState<TabId>(mode === "owner" && params.get("tab") === "today" ? "today" : "dozhim");
+  const targetTab = params.get("tab");
+  const initialTab = mode === "owner" && (targetTab === "today" || targetTab === "missed") ? targetTab : "dozhim";
+  const [tab, setTab] = useState<TabId>(initialTab);
+  useEffect(() => { setTab(initialTab); }, [initialTab]);
   const [resultItem, setResultItem] = useState<QuestionnaireBrief | null>(null);
   const today = useMoscowToday();
   const funnel = tab === "today" || tab === "board" || tab === "mine" || tab === "missed" || tab === "visit";

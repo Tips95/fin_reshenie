@@ -7,6 +7,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { Button, Input } from "@/components/ui";
 import { ApiRequestError, dashboardApi } from "@/lib/api-client";
 import { formatDate, formatDateTime, paymentMethods as methods, todayIsoDate } from "@/lib/format";
+import { watchReceipts } from "@/lib/receipt-events";
 import type { CashDayLine, CashDayReport, CashDaySnapshot, CashDayVersion } from "@/lib/types";
 
 const rubles = new Intl.NumberFormat("ru-RU", {
@@ -101,12 +102,16 @@ function DayReport({
   const pending = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => watchReceipts(() => {
+    if (!pending.current) setReload(n => n + 1);
+  }), []);
+
   useEffect(() => {
     let active = true;
     dashboardApi
       .cashDay(day)
       .then((data) => {
-        if (!active) return;
+        if (!active || pending.current) return;
         if (data.day !== day) throw new Error();
         setReport(data);
       })

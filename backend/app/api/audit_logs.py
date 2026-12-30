@@ -2,7 +2,11 @@ from datetime import date, datetime, time, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
+
+from app.core.time import local_day_bounds
+from app.models.enums import AuditAction
+from app.models.operation import AuditDetail
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_active_user, require_owner
@@ -62,6 +66,12 @@ def _entity_label(
         return f"График · месяц {month}" if month is not None else "График платежей"
     if entry.entity_type == "payment":
         return "Платёж"
+    if entry.entity_type == "civil_case":
+        return "Гражданское дело"
+    if entry.entity_type == "civil_case_payment":
+        return "Оплата по гражданскому делу"
+    if entry.entity_type == "payroll":
+        return "Ведомость выплат"
     return None
 
 
@@ -106,6 +116,10 @@ def list_audit_logs(
         .limit(limit)
     )
 
+    if current_user.role != UserRole.OWNER:
+        if client_id is None:
+            return []
+        stmt = stmt.where(AuditLog.entity_type != "payroll")
     if current_user.role not in (UserRole.OWNER, UserRole.CALL_CENTER):
         stmt = stmt.where(AuditLog.entity_type != "bankruptcy")
     if client_id is not None:
@@ -156,6 +170,71 @@ def list_audit_logs(
 
     entries = list(db.scalars(stmt).unique())
     return _enrich_entries(db, entries, current_user)
+
+
+@router.get("/events")
+def journal_events(
+    q: str = Query(default="", max_length=200),
+    entity_type: str | None = None,
+    action: AuditAction | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    """Page by event, keeping all raw entries available in the client history."""
+    org = current_user.organization_id
+    scope = AuditLog.organization_id == org
+    # Match the detail or its parent before applying pagination.
+    root = func.coalesce(AuditDetail.event_id, AuditLog.id)
+    matches = select(root).select_from(AuditLog).outerjoin(
+        AuditDetail, AuditDetail.detail_id == AuditLog.id,
+    ).where(scope)
+    if entity_type:
+        matches = matches.where(AuditLog.entity_type == entity_type)
+    if action:
+        matches = matches.where(AuditLog.action == action)
+    if date_from:
+        matches = matches.where(AuditLog.changed_at >= local_day_bounds(date_from)[0])
+    if date_to:
+        matches = matches.where(AuditLog.changed_at < local_day_bounds(date_to)[1])
+    term = q.strip().lower()
+    if term:
+        lower = func.lower
+        if db.get_bind().dialect.name == "sqlite":
+            db.connection().connection.driver_connection.create_function(
+                "journal_lower", 1, lambda value: (value or "").lower(),
+            )
+            lower = func.journal_lower
+        matches = matches.join(User, User.id == AuditLog.changed_by).where(
+            User.organization_id == org, or_(*[
+                lower(field).contains(term, autoescape=True)
+                for field in (User.full_name, AuditLog.field_name, AuditLog.entity_type,
+                              AuditLog.old_value, AuditLog.new_value)
+            ]),
+        )
+    stmt = select(AuditLog).where(scope, AuditLog.id.in_(matches))
+    total = db.scalar(stmt.with_only_columns(func.count(AuditLog.id)))
+    events = list(db.scalars(stmt.options(joinedload(AuditLog.changed_by_user)).order_by(
+        AuditLog.changed_at.desc(), AuditLog.id.desc(),
+    ).offset((page - 1) * page_size).limit(page_size)))
+    details = {}
+    if events:
+        rows = db.execute(select(AuditLog, AuditDetail.event_id).join(
+            AuditDetail, AuditDetail.detail_id == AuditLog.id,
+        ).options(joinedload(AuditLog.changed_by_user)).where(
+            scope, AuditDetail.event_id.in_([e.id for e in events]),
+        ))
+        for row, event_id in rows:
+            details.setdefault(event_id, []).append(_to_response(
+                row, entity_label=_entity_label(row, schedule_months={}, employees={}),
+            ))
+    items = [{**entry.model_dump(), "details": details.get(entry.id, [])}
+             for entry in _enrich_entries(db, events, current_user)]
+    types = db.scalars(select(AuditLog.entity_type).where(scope).distinct().order_by(AuditLog.entity_type))
+    return {"items": items, "total": total, "types": list(types), "actions": [a.value for a in AuditAction]}
 
 
 @router.get("/recent", response_model=list[AuditLogResponse])

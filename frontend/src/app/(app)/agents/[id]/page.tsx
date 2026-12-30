@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { RecoveryButton } from "@/modules/auth/PasswordRecovery";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 
@@ -162,6 +163,24 @@ export default function AgentCardPage() {
       <div className="grid gap-3 lg:grid-cols-3">
         <Card>
           <SectionTitle title="Контакты" />
+          {user?.role === "owner" && (
+            <div className="my-3 flex flex-wrap items-center gap-3">
+              {agent.is_active && <RecoveryButton id={agent.id} name={agent.full_name} />}
+              <Button variant="secondary" size="sm" disabled={busy} onClick={async () => {
+                if (!window.confirm("Перевести " + agent.full_name + " в штат менеджером? Сохранятся логин и история. " +
+                  (agent.is_active ? "Потребуется новый вход. Проверьте долю в распределении лидов." : "Аккаунт останется отключённым."))) return;
+                setBusy(true);
+                setError(null);
+                try {
+                  await usersApi.update(agent.id, { role: "manager" });
+                  router.replace("/users");
+                } catch (err) {
+                  setError(errorText(err, "Не удалось перевести в штат"));
+                  setBusy(false);
+                }
+              }}>Перевести в штат</Button>
+            </div>
+          )}
           <div className="space-y-1.5 text-sm">
             {agent.phone ? (
               <p>

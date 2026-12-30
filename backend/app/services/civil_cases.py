@@ -20,6 +20,7 @@ from app.models.enums import (
     parse_user_role,
 )
 from app.models.user import User
+from app.models.operation import OperationReceipt, AuditDetail
 from app.services.cash_day import notify_cash_correction
 from app.schemas.civil_case import (
     CivilCaseBrief,
@@ -479,6 +480,15 @@ def case_paid_total(case: CivilCase) -> Decimal:
     return sum((item.amount for item in case.payments or []), Decimal("0.00"))
 
 
+def _lock_payment_case(db: Session, user: User, case_id: UUID) -> None:
+    scope = (CivilCase.id == case_id, CivilCase.organization_id == user.organization_id)
+    # Serialize balance checks, including requests carrying different operation IDs.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(CivilCase).where(*scope).values(updated_at=CivilCase.updated_at))
+    else:
+        db.scalar(select(CivilCase.id).where(*scope).with_for_update())
+
+
 def add_payment(
     db: Session,
     user: User,
@@ -488,14 +498,11 @@ def add_payment(
     ensure_legal_org(user)
     if not can_manage_intake(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Оплаты вносит менеджер")
-    scope = (CivilCase.id == case_id, CivilCase.organization_id == user.organization_id)
-    # Serialize balance checks, including requests carrying different operation IDs.
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update(CivilCase).where(*scope).values(updated_at=CivilCase.updated_at))
-    else:
-        db.scalar(select(CivilCase.id).where(*scope).with_for_update())
+    _lock_payment_case(db, user, case_id)
     case = get_organization_civil_case(db, case_id=case_id, user=user)
     if payload.operation_id is not None:
+        if db.get(OperationReceipt, (user.organization_id, "civil_cancelled", case_id, payload.operation_id)):
+            raise HTTPException(409, "Эта оплата уже отменена. Для новой оплаты создайте новую операцию.")
         previous = next((p for p in case.payments if p.operation_id == payload.operation_id), None)
         if previous is not None:
             if previous.created_by_id != user.id or any(
@@ -523,7 +530,7 @@ def add_payment(
     )
     db.add(payment)
     db.flush()
-    log_audit(
+    event = log_audit(
         db,
         user=user,
         entity_type="civil_case",
@@ -532,8 +539,10 @@ def add_payment(
         field_name="payment",
         new_value=f"{payload.amount:.2f} ₽ от {payload.payment_date.isoformat()}",
     )
-    log_audit(db, user=user, entity_type="civil_case_payment", entity_id=payment.id,
+    detail = log_audit(db, user=user, entity_type="civil_case_payment", entity_id=payment.id,
               action=AuditAction.CREATE, new_value=payment.amount)
+    db.flush()
+    db.add(AuditDetail(event_id=event.id, detail_id=detail.id))
     notify_cash_correction(db, user, payment.payment_date)
     db.commit()
     return get_organization_civil_case(db, case_id=case.id, user=user)
@@ -543,11 +552,12 @@ def delete_payment(db: Session, user: User, case_id: UUID, payment_id: UUID) -> 
     ensure_legal_org(user)
     if not can_manage_intake(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Оплаты удаляет менеджер")
+    _lock_payment_case(db, user, case_id)
     case = get_organization_civil_case(db, case_id=case_id, user=user)
     payment = next((item for item in case.payments if item.id == payment_id), None)
     if payment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Оплата не найдена")
-    log_audit(
+    event = log_audit(
         db,
         user=user,
         entity_type="civil_case",
@@ -556,9 +566,14 @@ def delete_payment(db: Session, user: User, case_id: UUID, payment_id: UUID) -> 
         field_name="payment",
         old_value=f"{payment.amount:.2f} ₽ от {payment.payment_date.isoformat()}",
     )
-    log_audit(db, user=user, entity_type="civil_case_payment", entity_id=payment.id,
+    detail = log_audit(db, user=user, entity_type="civil_case_payment", entity_id=payment.id,
               action=AuditAction.DELETE, old_value=payment.amount)
+    db.flush()
+    db.add(AuditDetail(event_id=event.id, detail_id=detail.id))
     notify_cash_correction(db, user, payment.payment_date)
+    if payment.operation_id is not None:
+        db.add(OperationReceipt(organization_id=user.organization_id, kind="civil_cancelled",
+                                scope_id=case_id, operation_id=payment.operation_id, record_id=payment.id))
     db.delete(payment)
     db.commit()
     return get_organization_civil_case(db, case_id=case.id, user=user)

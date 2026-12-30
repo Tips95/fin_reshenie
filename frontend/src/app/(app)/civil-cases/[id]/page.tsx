@@ -382,6 +382,7 @@ export default function CivilCaseDetailPage() {
     try {
       const updated = await civilCasesApi.deletePayment(params.id, paymentId);
       setItem(updated);
+      setToast({ message: "Оплата удалена", tone: "success" });
     } catch (err) {
       setToast({
         message: err instanceof ApiRequestError ? err.message : "Не удалось удалить оплату",

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { watchReceipts } from "@/lib/receipt-events";
 import dynamic from "next/dynamic";
 
 import {
@@ -23,6 +24,8 @@ import {
   formatDate,
   formatMoney,
   formatMonthLabel,
+  formatPayout,
+  pluralRu,
   formatShortName,
   todayIsoDate,
 } from "@/lib/format";
@@ -37,18 +40,24 @@ import type {
   OneTimeExpense,
   OperatingExpense,
 } from "@/lib/types";
+import { expenseTotal } from "@/lib/one-time-expenses";
 import { AgentPayouts } from "@/modules/agents/AgentPayouts";
+import { PayoutHistory } from "@/modules/expenses/PayoutHistory";
+import { OneTimeExpenseList } from "@/modules/expenses/OneTimeExpenseList";
 import { PayeeRow, PayoutTracking } from "@/modules/expenses/PayoutTracking";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
 import { FinanceNav, readSection, type ExpenseSection } from "@/modules/expenses/FinanceNav";
-import type { EditForm, PaymentEditForm } from "./ExpenseTable";
+import type { EditForm, ExpensePayments, PaymentEditForm } from "./ExpenseTable";
 
 const ExpenseTable = dynamic(() => import("./ExpenseTable"), {
   loading: () => <LoadingState text="Загрузка статей…" />,
 });
 const FinanceSummary = dynamic(() => import("./FinanceSummary"), {
   loading: () => <LoadingState text="Загрузка финансового плана…" />,
+});
+const PayoutSheet = dynamic(() => import("@/modules/expenses/PayoutSheet"), {
+  loading: () => <LoadingState text="Загрузка ведомости…" />,
 });
 
 const emptyOneTimeForm = {
@@ -94,31 +103,34 @@ function monthToPeriodDate(month: string): string {
 }
 
 export default function ExpensesPage() {
-  const [periodMonth, setMonth] = useState(currentMonthValue);
-  const [section, selectSection] = useState<ExpenseSection | null>(null);
+  return <Suspense fallback={<LoadingState text="Загрузка финансов…" />}><FinanceRoute /></Suspense>;
+}
+
+function FinanceRoute() {
+  const params = useSearchParams();
+  const requested = params.get("month");
+  const periodMonth = requested && /^\d{4}-(0[1-9]|1[0-2])$/.test(requested) ? requested : currentMonthValue();
+  const [hash, setHash] = useState("");
   useEffect(() => {
-    function readLocation() {
-      const month = new URLSearchParams(window.location.search).get("month");
-      if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) setMonth(month);
-      selectSection(readSection(window.location.hash));
-    }
-    readLocation();
-    window.addEventListener("hashchange", readLocation);
-    return () => window.removeEventListener("hashchange", readLocation);
+    // Older bookmarks use #payroll, #salary and the former commission tabs.
+    const read = () => setHash(window.location.hash);
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
   }, []);
+  const section = readSection(params.has("section") ? "#" + params.get("section") : hash);
 
   function navigate(next: ExpenseSection, month: string) {
     const url = new URL(window.location.href);
-    url.hash = next;
+    url.hash = "";
+    url.searchParams.set("section", next);
     url.searchParams.set("month", month);
     window.history.replaceState(null, "", url);
-    setMonth(month);
-    selectSection(next);
+    setHash("");
   }
 
-  if (!section) return <LoadingState text="Загрузка финансов…" />;
   return (
-    <ExpensePeriod key={periodMonth} periodMonth={periodMonth} setPeriodMonth={month => navigate(section, month)}
+    <ExpensePeriod key={periodMonth + section} periodMonth={periodMonth} setPeriodMonth={month => navigate(section, month)}
       section={section} setSection={next => navigate(next, periodMonth)} />
   );
 }
@@ -135,9 +147,17 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
   const [payments, setPayments] = useState<ExpensePayment[]>([]);
   const [oneTimeExpenses, setOneTimeExpenses] = useState<OneTimeExpense[]>([]);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState(emptyForm);
+  const [creating, setCreating] = useState(false);
+  const initialForm = section === "production"
+    ? { ...emptyForm, expense_group: "production" as const, category: "other" as const, pay_day: "" }
+    : emptyForm;
+  const [form, setForm] = useState<typeof emptyForm>(initialForm);
+  const [oneTimeEditing, setOneTimeEditing] = useState<string | null>(null);
+  const attempts = useRef(new Map<string, string>());
+  const pendingOneTime = useRef(false);
   const [oneTimeForm, setOneTimeForm] = useState(() => ({ ...emptyOneTimeForm, expense_date: todayIsoDate() }));
   const [oneTimeSaving, setOneTimeSaving] = useState(false);
+  const [addedExpense, setAddedExpense] = useState<OneTimeExpense | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
@@ -149,7 +169,6 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
   const request = useRef(0);
   const [loadFailed, setLoadFailed] = useState(false);
   const [mutating, setMutating] = useState(false);
-  const [historyMonthFilter, setHistoryMonthFilter] = useState<string>("");
   const [managerPayouts, setManagerPayouts] = useState<ManagerFirstCommissionsOverview | null>(null);
   const [civilShares, setCivilShares] = useState<CivilSharesOverview | null>(null);
   const [mandatoryOutflows, setMandatoryOutflows] = useState<MandatoryOutflowsOverview | null>(null);
@@ -168,15 +187,16 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
   }, [user, router]);
 
   const report = section === "manager-payouts" || section === "civil-shares" ||
-    section === "deposit-fin" || section === "agent-payouts" || section === "overview" ? section : "expenses";
+    section === "deposit-fin" || section === "agent-payouts" || section === "overview" ||
+    section === "payroll" || section === "history" ? section : "expenses";
 
-  async function loadData() {
+  async function loadData(background = false) {
     const seq = ++request.current;
     setLoadFailed(false);
-    setLoading(true);
+    if (!background) setLoading(true);
     setError(null);
     try {
-      if (report === "overview" || report === "agent-payouts") return;
+      if (report === "overview" || report === "agent-payouts" || report === "payroll" || report === "history") return;
       if (report === "manager-payouts") {
         const data = await analyticsApi.managerFirstCommissions(periodMonth);
         if (request.current === seq) setManagerPayouts(data);
@@ -192,24 +212,16 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
         if (request.current === seq) setMandatoryOutflows(data);
         return;
       }
-      const historyMonth = historyMonthFilter || periodMonth;
-      const [expenseData, periodPayments, historyPayments, oneTimeData] =
-        await Promise.all([
-          expensesApi.list(periodMonth),
-          expensesApi.listPayments({ period_month: periodMonth }),
-          historyMonth === periodMonth
-            ? Promise.resolve([] as ExpensePayment[])
-            : expensesApi.listPayments({ period_month: historyMonth }),
-          expensesApi.listOneTime({ period_month: periodMonth }),
-        ]);
+      const [expenseData, periodPayments, oneTimeData] = await Promise.all([
+        expensesApi.list(periodMonth),
+        expensesApi.listPayments({ period_month: periodMonth }),
+        expensesApi.listOneTime({ period_month: periodMonth }),
+      ]);
       if (request.current !== seq) return;
-      const merged = new Map<string, ExpensePayment>();
-      for (const payment of [...periodPayments, ...historyPayments]) {
-        merged.set(payment.id, payment);
-      }
       setExpenses(expenseData);
-      setPayments(Array.from(merged.values()));
+      setPayments(periodPayments);
       setOneTimeExpenses(oneTimeData);
+      setAddedExpense(null);
     } catch (err) {
       if (request.current !== seq) return;
       setLoadFailed(true);
@@ -220,12 +232,15 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
   }
 
   useEffect(() => {
-    if (user?.role === "owner") {
-      void loadData();
-    }
-    return () => { request.current += 1; };
+    if (user?.role !== "owner") return;
+    void loadData();
+    const stop = report === "deposit-fin" ? watchReceipts(() => void loadData(true)) : undefined;
+    return () => {
+      stop?.();
+      request.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.role, periodMonth, historyMonthFilter, report]);
+  }, [user?.role, periodMonth, report]);
 
   async function refreshManagerPayouts() {
     const payoutData = await analyticsApi.managerFirstCommissions(periodMonth);
@@ -333,22 +348,36 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
   async function handleCreateOneTime(event: React.FormEvent) {
     event.preventDefault();
     if (busy || loading || loadFailed) return;
+    if (pendingOneTime.current) return;
+    pendingOneTime.current = true;
     setOneTimeSaving(true);
+    setAddedExpense(null);
     setError(null);
     try {
-      const expense = await expensesApi.createOneTime({
+      const data = {
         name: oneTimeForm.name.trim(),
         amount: normalizeAmount(oneTimeForm.amount),
         period_month: monthToPeriodDate(periodMonth),
         expense_date: oneTimeForm.expense_date,
         comment: oneTimeForm.comment.trim() || null,
-      });
+      };
+      const key = JSON.stringify(data);
+      const operation = attempts.current.get(key) ?? crypto.randomUUID();
+      if (!oneTimeEditing) attempts.current.set(key, operation);
+      const expense = oneTimeEditing
+        ? await expensesApi.updateOneTime(oneTimeEditing, data)
+        : await expensesApi.createOneTime({ ...data, operation_id: operation });
+      if (!oneTimeEditing) attempts.current.delete(key);
+      setOneTimeEditing(null);
       const keptDate = oneTimeForm.expense_date;
       setOneTimeForm({
         ...emptyOneTimeForm,
         expense_date: keptDate,
       });
-      setOneTimeExpenses((rows) => [{ ...expense, created_by_name: user?.full_name }, ...rows]);
+      setOneTimeExpenses(rows => [{
+        ...expense, created_by_name: rows.find(row => row.id === expense.id)?.created_by_name ?? user?.full_name,
+      }, ...rows.filter(row => row.id !== expense.id)]);
+      setAddedExpense(expense);
       requestAnimationFrame(() => document.getElementById("one-time-expense-name")?.focus());
     } catch (err) {
       setError(
@@ -357,8 +386,21 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
           : "Не удалось добавить разовый расход",
       );
     } finally {
+      pendingOneTime.current = false;
       setOneTimeSaving(false);
     }
+  }
+
+  function resetOneTime() {
+    setOneTimeEditing(null);
+    setOneTimeForm({ ...emptyOneTimeForm, expense_date: todayIsoDate() });
+  }
+
+  function editOneTime(item: OneTimeExpense) {
+    setAddedExpense(null);
+    setOneTimeEditing(item.id);
+    setOneTimeForm({ name: item.name, amount: item.amount, expense_date: item.expense_date, comment: item.comment ?? "" });
+    document.getElementById("one-time-expense-name")?.focus();
   }
 
   async function handleDeleteOneTime(id: string, name: string) {
@@ -367,6 +409,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
     setError(null);
     try {
       await expensesApi.deleteOneTime(id);
+      if (id === oneTimeEditing) resetOneTime();
       await loadData();
     } catch (err) {
       setError(
@@ -392,7 +435,8 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
         sort_order: Number(form.sort_order) || 0,
         is_active: true,
       }, periodMonth);
-      setForm(emptyForm);
+      setForm(initialForm);
+      setCreating(false);
       await loadData();
     } catch (err) {
       setError(
@@ -461,10 +505,17 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
     setSavingPaymentId(paymentId);
     setError(null);
     try {
-      await expensesApi.updatePayment(paymentId, {
+      const data = {
         amount: normalizeAmount(paymentEditForm.amount),
         payment_date: paymentEditForm.payment_date,
-      });
+      };
+      try {
+        await expensesApi.updatePayment(paymentId, data);
+      } catch (error) {
+        if (!(error instanceof ApiRequestError) || error.status !== 409 || !error.message.startsWith("Переплата по окладу")) throw error;
+        if (!window.confirm(error.message)) return;
+        await expensesApi.updatePayment(paymentId, { ...data, confirm_overpayment: true });
+      }
       cancelPaymentEdit();
       await loadData();
     } catch (err) {
@@ -524,17 +575,19 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
   const salaryTotal = salaryExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
   const productionTotal = productionExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
   const totalMonthly = salaryTotal + productionTotal;
-  const oneTimeMonthTotal = oneTimeExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
+  const oneTimeMonthTotal = expenseTotal(oneTimeExpenses);
   const totalWithOneTime = totalMonthly + oneTimeMonthTotal;
 
   const paymentByExpenseId = useMemo(() => {
-    const map = new Map<string, ExpensePayment>();
+    const map = new Map<string, ExpensePayments>();
     for (const payment of payments) {
       if (payment.period_month.slice(0, 7) !== periodMonth) continue;
       const existing = map.get(payment.expense_id);
-      if (!existing || payment.payment_date > existing.payment_date) {
-        map.set(payment.expense_id, payment);
-      }
+      map.set(payment.expense_id, {
+        last: !existing || payment.payment_date > existing.last.payment_date ? payment : existing.last,
+        total: Math.round(((existing?.total ?? 0) + Number(payment.amount)) * 100) / 100,
+        count: (existing?.count ?? 0) + 1,
+      });
     }
     return map;
   }, [payments, periodMonth]);
@@ -553,30 +606,12 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
     (sum, payment) => sum + Number(payment.amount),
     0,
   );
-  const monthPaidCount = salaryExpenses.filter((item) => paymentByExpenseId.has(item.id)).length;
+  const monthPaidCount = salaryExpenses.filter((item) =>
+    (paymentByExpenseId.get(item.id)?.total ?? 0) >= Number(item.amount)).length;
   const monthPendingCount = Math.max(salaryExpenses.length - monthPaidCount, 0);
 
-  const historyMonthOptions = useMemo(() => {
-    const months: string[] = [];
-    const anchor = new Date();
-    for (let offset = 0; offset < 24; offset += 1) {
-      const d = new Date(anchor.getFullYear(), anchor.getMonth() - offset, 1);
-      months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
-    }
-    return months;
-  }, []);
-
-  const filteredHistory = useMemo(() => {
-    const target = historyMonthFilter || periodMonth;
-    const items = payments.filter((payment) => payment.period_month.slice(0, 7) === target);
-    return [...items].sort((a, b) => {
-      const createdCmp = (b.created_at || "").localeCompare(a.created_at || "");
-      if (createdCmp !== 0) return createdCmp;
-      const monthCmp = b.period_month.localeCompare(a.period_month);
-      if (monthCmp !== 0) return monthCmp;
-      return b.payment_date.localeCompare(a.payment_date);
-    });
-  }, [payments, historyMonthFilter, periodMonth]);
+  const filteredHistory = payments.filter(payment => payment.expense_group ===
+    (section === "salary" ? "salary_project" : "production"));
 
   if (user?.role !== "owner") {
     return <LoadingState text="Доступ только для руководителя" />;
@@ -603,6 +638,11 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
         />
 
         <FinanceNav section={section} onSelect={setSection} busy={busy} />
+        {(section === "salary" || section === "production") && !creating && (
+          <Button size="sm" disabled={busy || loading || loadFailed} onClick={() => setCreating(true)}>
+            {section === "salary" ? "+ Добавить оклад" : "+ Добавить статью"}
+          </Button>
+        )}
         {error && <p className="alert-danger">{error}</p>}
         {loadFailed && <Button variant="secondary" onClick={() => void loadData()}>Повторить</Button>}
 
@@ -610,7 +650,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
           <p>
             <span className="text-muted">По статьям и разовым </span>
             <span className="font-semibold tabular-nums text-status-danger-text">
-              {formatMoney(totalWithOneTime)}
+              {formatPayout(totalWithOneTime)}
             </span>
           </p>
           <p className="text-muted">
@@ -622,7 +662,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
           </p>
           <p className="text-muted">
             разовые{" "}
-            <span className="tabular-nums text-foreground">{formatMoney(oneTimeMonthTotal)}</span>
+            <span className="tabular-nums text-foreground">{formatPayout(oneTimeMonthTotal)}</span>
           </p>
           <p className="text-muted">
             зарплата за месяц выплачена{" "}
@@ -634,7 +674,9 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
       </div>
 
       {section === "overview" && <FinanceSummary month={periodMonth} />}
-      {loading && report !== "overview" && report !== "agent-payouts" && <LoadingState text="Загрузка данных…" />}
+      {section === "payroll" && <PayoutSheet month={periodMonth} onBusy={setMutating} />}
+      {section === "history" && <PayoutHistory month={periodMonth} />}
+      {loading && report !== "overview" && report !== "agent-payouts" && report !== "payroll" && report !== "history" && <LoadingState text="Загрузка данных…" />}
       <fieldset className="min-w-0" hidden={loading || loadFailed} disabled={busy || loading || loadFailed}>
       {section === "manager-payouts" && (
       <Panel
@@ -794,19 +836,92 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
       />
       )}
 
+      {creating && (section === "salary" || section === "production") && (
+      <Panel
+        title={section === "salary" ? "Добавить оклад" : "Производственный расход"}
+        action={<Button type="button" variant="ghost" onClick={() => setCreating(false)}>Отмена</Button>}
+        description={`Первый месяц в плане — ${formatMonthLabel(periodMonth)}`}
+      >
+        <form onSubmit={handleCreate} className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+          <FormField label="Название" required>
+            <Input
+              placeholder={section === "salary" ? "Название оклада или ФИО" : "Название статьи"}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              required
+            />
+          </FormField>
+          {section === "production" && (
+          <FormField label="Категория">
+            <Select
+              value={form.category}
+              onChange={(e) => setForm({ ...form, category: e.target.value as ExpenseCategory })}
+            >
+              <option value="rent">Аренда</option>
+              <option value="utilities">Коммунальные</option>
+              <option value="marketing">Маркетинг</option>
+              <option value="other">Прочее</option>
+            </Select>
+          </FormField>
+          )}
+          <FormField label="Сумма в месяц, ₽" required>
+            <Input
+              placeholder="0"
+              type="number"
+              min={0.01}
+              step={0.01}
+              value={form.amount}
+              onChange={(e) => setForm({ ...form, amount: e.target.value })}
+              required
+            />
+          </FormField>
+          {form.expense_group === "salary_project" && (
+            <FormField label="День выплаты">
+              <Input
+                placeholder="1–31"
+                type="number"
+                min={1}
+                max={31}
+                value={form.pay_day}
+                onChange={(e) => setForm({ ...form, pay_day: e.target.value })}
+              />
+            </FormField>
+          )}
+          <FormField label="Порядок в списке">
+            <Input
+              placeholder="0"
+              type="number"
+              min={0}
+              step={1}
+              value={form.sort_order}
+              onChange={(e) => setForm({ ...form, sort_order: e.target.value })}
+            />
+          </FormField>
+          <div className="flex justify-end md:col-span-2 xl:col-span-3">
+            <Button type="submit">Добавить статью</Button>
+          </div>
+        </form>
+      </Panel>
+      )}
+
       {section === "one-time" && (
       <Panel
         id="one-time"
         dot="warning"
         title={`Разовые · ${formatMonthLabel(periodMonth)}`}
-        description="Для прибыли — выбранный месяц. Для кассы — дата оплаты в форме."
+        description="Прибыль учитывает выбранный месяц. Для кассы и группировки по датам используется дата оплаты."
         action={
           <span className="tabular text-sm font-semibold text-foreground">
-            {formatMoney(oneTimeMonthTotal)}
+            <span className="type-hint mr-2">{pluralRu(oneTimeExpenses.length, ["расход", "расхода", "расходов"])}</span>
+            {formatPayout(oneTimeMonthTotal)}
           </span>
         }
         bodyClassName="space-y-2"
       >
+        {oneTimeEditing && <div className="flex items-center justify-between gap-2">
+          <strong className="text-sm">Изменить расход</strong>
+          <Button type="button" size="sm" variant="ghost" onClick={resetOneTime}>Отмена</Button>
+        </div>}
         <form
           onSubmit={handleCreateOneTime}
           className="grid items-center gap-1.5 lg:grid-cols-[minmax(0,1fr)_7.5rem_11.5rem_11rem_auto]"
@@ -847,60 +962,15 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
             className="min-w-0"
           />
           <Button type="submit" size="sm" disabled={oneTimeSaving}>
-            {oneTimeSaving ? "…" : "Добавить"}
+            {oneTimeSaving ? "…" : oneTimeEditing ? "Сохранить" : "Добавить"}
           </Button>
         </form>
-        {loading ? (
-          <LoadingState text="Загрузка..." />
-        ) : oneTimeExpenses.length === 0 ? (
-          <EmptyState>Разовых расходов за этот месяц пока нет</EmptyState>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="data-table table-cards text-xs">
-              <thead>
-                <tr>
-                  <th>Название</th>
-                  <th className="text-right">Сумма</th>
-                  <th>Дата оплаты</th>
-                  <th>Комментарий</th>
-                  <th>Кто добавил</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {oneTimeExpenses.map((item) => (
-                  <tr key={item.id}>
-                    <td data-label="Название" className="font-medium text-foreground">
-                      {item.name}
-                    </td>
-                    <td data-label="Сумма" className="tabular text-right font-semibold text-foreground">
-                      {formatMoney(item.amount)}
-                    </td>
-                    <td data-label="Дата оплаты" className="tabular">
-                      {formatDate(item.expense_date)}
-                    </td>
-                    <td data-label="Комментарий" className="text-muted">
-                      {item.comment || "—"}
-                    </td>
-                    <td data-label="Кто добавил" className="text-muted">
-                      {item.created_by_name ?? "—"}
-                    </td>
-                    <td data-label="Действие" className="text-right">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleDeleteOneTime(item.id, item.name)}
-                      >
-                        Удалить
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {addedExpense && (
+          <p role="status" className="break-words text-xs text-status-success-text">
+            Сохранено · {addedExpense.name} · {formatPayout(addedExpense.amount)} · {formatDate(addedExpense.expense_date)}
+          </p>
         )}
+        <OneTimeExpenseList rows={oneTimeExpenses} onEdit={editOneTime} onDelete={handleDeleteOneTime} />
       </Panel>
       )}
 
@@ -999,112 +1069,11 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
       </Panel>
       )}
 
-      {section === "add-expense" && (
-      <Panel
-        id="add-expense"
-        title="Новая статья расхода"
-        description={`Статья войдёт в план начиная с месяца ${formatMonthLabel(periodMonth)}.`}
-      >
-        <form onSubmit={handleCreate} className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-          <FormField label="Название" required>
-            <Input
-              placeholder="ФИО или статья"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              required
-            />
-          </FormField>
-          <FormField label="Группа">
-            <Select
-              value={form.expense_group}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  expense_group: e.target.value as ExpenseGroup,
-                  category: e.target.value === "salary_project" ? "salary" : form.category,
-                })
-              }
-            >
-              <option value="salary_project">Зарплатный проект</option>
-              <option value="production">Производственные расходы</option>
-            </Select>
-          </FormField>
-          <FormField label="Категория">
-            <Select
-              value={form.category}
-              onChange={(e) => setForm({ ...form, category: e.target.value as ExpenseCategory })}
-            >
-              <option value="salary">Зарплата</option>
-              <option value="rent">Аренда</option>
-              <option value="utilities">Коммунальные</option>
-              <option value="marketing">Маркетинг</option>
-              <option value="other">Прочее</option>
-            </Select>
-          </FormField>
-          <FormField label="Сумма в месяц, ₽" required>
-            <Input
-              placeholder="0"
-              type="number"
-              min={0.01}
-              step={0.01}
-              value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })}
-              required
-            />
-          </FormField>
-          {form.expense_group === "salary_project" && (
-            <FormField label="День выплаты">
-              <Input
-                placeholder="1–31"
-                type="number"
-                min={1}
-                max={31}
-                value={form.pay_day}
-                onChange={(e) => setForm({ ...form, pay_day: e.target.value })}
-              />
-            </FormField>
-          )}
-          <FormField label="Порядок в списке">
-            <Input
-              placeholder="0"
-              type="number"
-              min={0}
-              step={1}
-              value={form.sort_order}
-              onChange={(e) => setForm({ ...form, sort_order: e.target.value })}
-            />
-          </FormField>
-          <div className="flex justify-end md:col-span-2 xl:col-span-3">
-            <Button type="submit">Добавить статью</Button>
-          </div>
-        </form>
-      </Panel>
-      )}
-
-      {section === "history" && (
-      <Panel
-        id="history"
-        title="История выплат"
-        description="Кто, за какой месяц и сколько получил — суммы можно исправить."
-        action={
-          <Select
-            value={historyMonthFilter || periodMonth}
-            onChange={(e) => {
-              cancelPaymentEdit();
-              setLoading(true);
-              setHistoryMonthFilter(e.target.value);
-            }}
-            className="w-[180px]"
-            aria-label="Месяц истории"
-          >
-            {historyMonthOptions.map((month) => (
-              <option key={month} value={month}>
-                {formatMonthLabel(month)}
-              </option>
-            ))}
-          </Select>
-        }
-      >
+      {(section === "production" || section === "salary") && filteredHistory.length > 0 && (
+      <details className="mt-4 rounded-xl border border-border bg-surface p-3">
+        <summary className="cursor-pointer text-sm font-medium">
+          {section === "salary" ? "Выплаты окладов" : "Оплаты статей"} · {filteredHistory.length} · Изменить сумму или дату
+        </summary>
         {loading ? (
           <LoadingState text="Загрузка выплат..." />
         ) : filteredHistory.length === 0 ? (
@@ -1115,7 +1084,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
               <thead>
                 <tr>
                   <th>Месяц</th>
-                  <th>Получатель</th>
+                  <th>Статья</th>
                   <th className="text-right">Сумма</th>
                   <th>Дата выплаты</th>
                   <th>Зафиксировал</th>
@@ -1131,7 +1100,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
                       <td data-label="Месяц" className="first-letter:uppercase">
                         {formatMonthLabel(payment.period_month.slice(0, 7))}
                       </td>
-                      <td data-label="Получатель" className="font-medium text-foreground">
+                      <td data-label="Статья" className="font-medium text-foreground">
                         {payment.expense_name ?? "Статья расхода"}
                       </td>
                       <td data-label="Сумма" className="text-right">
@@ -1212,7 +1181,7 @@ function ExpensePeriod({ periodMonth, setPeriodMonth, section, setSection }: {
             </table>
           </div>
         )}
-      </Panel>
+      </details>
       )}
       </fieldset>
     </div>

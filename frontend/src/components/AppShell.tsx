@@ -31,6 +31,7 @@ import { ClientContactAlert } from "@/modules/bankruptcy/ClientContactAlert";
 import { GlobalSearch } from "@/modules/workspace/GlobalSearch";
 import { LeadArrivalAlert } from "@/modules/questionnaires/LeadArrivalAlert";
 import { LeadPushBanner } from "@/modules/questionnaires/LeadPushBanner";
+import { useLeadPool } from "@/modules/questionnaires/useLeadPool";
 import { useOpenTasksCount } from "@/modules/tasks/useOpenTasksCount";
 import { useAuth } from "@/modules/auth/AuthProvider";
 
@@ -46,9 +47,9 @@ const navItems = [
   },
   {
     href: "/leads",
-    label: "Входящие",
+    label: "Заявки",
     icon: "inbox",
-    shortLabel: "Входящие",
+    shortLabel: "Заявки",
     roles: ["owner", "manager", "head_manager"],
   },
   {
@@ -195,6 +196,7 @@ function pageTitle(pathname: string): string {
 function isNavActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
   if (href === "/agent") return pathname === "/agent";
+  if (href === "/leads" && pathname.startsWith("/questionnaires") && !pathname.startsWith("/questionnaires/stats")) return true;
   if (href === "/questionnaires") {
     return pathname.startsWith("/questionnaires") && !pathname.startsWith("/questionnaires/stats");
   }
@@ -215,6 +217,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const features = getOrganizationFeatures(user);
   const companyName = user?.organization_name || "Компания";
 
+  const salesDesk = ["owner", "manager", "head_manager"].includes(user?.role ?? "");
+  const pool = useLeadPool(salesDesk);
+  const waiting = pool.data?.filter(item => !item.pool_accepted_at && !item.showed_at &&
+    !["unqualified", "converted"].includes(item.lead_status)).length ?? 0;
   const visibleNav = navItems
     .filter((item) => {
       if (item.href === "/bankruptcy") return canViewBankruptcy(user);
@@ -223,7 +229,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (isCallOperator(user)) return item.href === "/questionnaires";
       if (isRemoteAgent(user)) return isAgentPath(item.href);
       if (item.hideFor?.includes(user?.role ?? "")) return false;
-      if (item.href === "/questionnaires") return canUseQuestionnaires(user);
+      if (item.href === "/questionnaires") return !salesDesk && canUseQuestionnaires(user);
       if (item.href === "/civil-cases") return canUseCivilCases(user);
       if (item.ownerOnly && user?.role !== "owner") return false;
       if (item.roles && !item.roles.includes(user?.role ?? "")) return false;
@@ -244,7 +250,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     });
 
   function navLink(item: (typeof navItems)[number]) {
-    const badge = item.href === "/tasks" ? openTasksCount : 0;
+    const badge = item.href === "/tasks" ? openTasksCount : item.href === "/leads" ? waiting : 0;
     const active = isNavActive(pathname, item.href);
     return (
       <Link key={item.href} href={item.href} data-tour={`nav-${item.href}`}
@@ -382,7 +388,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             items={visibleNav}
             primaryHrefs={mobilePrimary}
             pathname={pathname}
-            badges={{ "/tasks": openTasksCount }}
+            badges={{ "/tasks": openTasksCount, "/leads": waiting }}
             extraLinks={
               isRemoteAgent(user)
                 ? [{ href: "#", label: "Показать подсказки", action: "tour" }]

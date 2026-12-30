@@ -48,6 +48,7 @@ from app.services.agent_ranking import (
     unpaid_awards_total,
 )
 from app.services.audit import log_audit
+from app.services.payroll_marks import mark_client_commission
 from app.services.manager_first_commissions import (
     contract_client_filters,
     first_payment_dates_subquery,
@@ -651,24 +652,6 @@ def set_agent_commission_collected(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Выплату агенту можно отметить только за клиента с первым платежом по договору",
         )
-    now = datetime.now(timezone.utc)
-    updated = 0
-    for client in clients:
-        if client.agent_commission_collected == collected:
-            continue
-        log_audit(
-            db,
-            user=owner,
-            entity_type="client",
-            entity_id=client.id,
-            action=AuditAction.UPDATE,
-            field_name="agent_commission_collected",
-            old_value=client.agent_commission_collected,
-            new_value=collected,
-        )
-        client.agent_commission_collected = collected
-        client.agent_commission_collected_at = now if collected else None
-        client.agent_commission_collected_by = owner.id if collected else None
-        updated += 1
+    updated = sum(mark_client_commission(db, owner, client, "agent", collected) for client in clients)
     db.commit()
     return updated

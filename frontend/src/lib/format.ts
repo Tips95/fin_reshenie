@@ -27,6 +27,15 @@ export function formatMoney(value: string | number): string {
 /** @deprecated Use formatMoney — kept for call-site compatibility. */
 export const formatMoneyCompact = formatMoney;
 
+const rublesWithKopecks = new Intl.NumberFormat("ru-RU", {
+  style: "currency", currency: "RUB", minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+
+export function formatPayout(value: string | number): string {
+  const amount = Number(value);
+  return Number.isInteger(amount) ? formatMoney(amount) : rublesWithKopecks.format(amount);
+}
+
 /** Whole rubles for number inputs. */
 export function formatAmountInput(value: string | number): string {
   if (typeof value === "string" && value.trim() === "") {
@@ -135,6 +144,12 @@ export function auditFieldLabel(fieldName: string | null | undefined): string {
   if (!fieldName) return "";
   const labels: Record<string, string> = {
     planned_amount: "Сумма платежа",
+    salary_assignment: "Получатель оклада",
+    payout_confirmed: "Выдача по ведомости",
+    supplement: "Доплата",
+    supplement_paid: "Выдача доплаты",
+    operator_paid: "Выдача колл-центру",
+    payroll_coverage: "Сверка окладов",
     due_date: "Дата платежа",
     phone: "Телефон",
     deferred_until: "Отсрочка до",

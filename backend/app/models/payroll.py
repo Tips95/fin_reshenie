@@ -10,6 +10,17 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 
+class SalaryAssignment(Base, TimestampMixin):
+    """Получатель статьи оклада с указанного месяца до следующего назначения."""
+
+    __tablename__ = "salary_assignments"
+
+    expense_id: Mapped[UUID] = mapped_column(ForeignKey("operating_expenses.id", ondelete="RESTRICT"), primary_key=True)
+    effective_month: Mapped[date] = mapped_column(Date, primary_key=True)
+    employee_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    updated_by: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+
+
 class PayrollEntry(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "payroll_entries"
     __table_args__ = (

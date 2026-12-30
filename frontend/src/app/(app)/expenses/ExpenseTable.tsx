@@ -2,7 +2,7 @@
 
 import { Badge, Button, EmptyState, Input, Select } from "@/components/ui";
 import { cn } from "@/lib/cn";
-import { formatDate, formatMoney, statusLabel } from "@/lib/format";
+import { formatDate, formatMoney, formatPayout, statusLabel } from "@/lib/format";
 import type { ExpenseCategory, ExpenseGroup, ExpensePayment, OperatingExpense } from "@/lib/types";
 
 export type EditForm = {
@@ -18,6 +18,8 @@ export type PaymentEditForm = {
   amount: string;
   payment_date: string;
 };
+
+export type ExpensePayments = { last: ExpensePayment; total: number; count: number };
 
 function categoryTone(category: ExpenseCategory): "default" | "success" | "warning" | "danger" {
   if (category === "salary") return "warning";
@@ -63,7 +65,7 @@ export default function ExpenseTable({
   showPayDay: boolean;
   trackMonthlyPayments?: boolean;
   periodMonth?: string;
-  paymentByExpenseId?: Map<string, ExpensePayment>;
+  paymentByExpenseId?: Map<string, ExpensePayments>;
   editingPaymentId?: string | null;
   paymentEditForm?: PaymentEditForm | null;
   savingPaymentId?: string | null;
@@ -95,8 +97,10 @@ export default function ExpenseTable({
         </thead>
         <tbody>
           {items.map((item) => {
-            const payment = paymentByExpenseId?.get(item.id);
-            const isPaid = Boolean(payment);
+            const payments = paymentByExpenseId?.get(item.id);
+            const payment = payments?.last;
+            const difference = Math.round((payments?.total ?? 0) * 100) - Math.round(Number(item.amount) * 100);
+            const isPaid = Boolean(payments && difference >= 0);
             const isEditing = editingId === item.id && editForm !== null;
             const isEditingPayment =
               payment &&
@@ -123,11 +127,13 @@ export default function ExpenseTable({
                         })
                       }
                     >
-                      <option value="salary">Зарплата</option>
+                      {showPayDay ? <option value={item.category}>{statusLabel(item.category)}</option> : <>
+                      {item.category === "salary" && <option value="salary">Зарплата</option>}
                       <option value="rent">Аренда</option>
                       <option value="utilities">Коммунальные</option>
                       <option value="marketing">Маркетинг</option>
                       <option value="other">Прочее</option>
+                      </>}
                     </Select>
                   </td>
                   {showPayDay && (
@@ -214,22 +220,27 @@ export default function ExpenseTable({
                             }
                           />
                         </div>
-                      ) : isPaid ? (
+                      ) : payments ? (
                         <div className="leading-tight">
                           <p className="whitespace-nowrap font-semibold text-status-success-text">
-                            {formatMoney(payment!.amount)}
+                            {formatPayout(payments.total)}
                           </p>
-                          <p className="text-[11px] text-muted">{formatDate(payment!.payment_date)}</p>
+                          <p className="text-[11px] text-muted">
+                            {payments.count > 1 && "Выплат " + payments.count + " · последняя "}
+                            {formatDate(payments.last.payment_date)}
+                          </p>
                         </div>
                       ) : (
                         <span className="text-muted">—</span>
                       )}
                     </td>
                     <td data-label="Статус">
-                      {isPaid ? (
+                      {difference > 0 ? (
+                        <Badge tone="warning">Переплата {formatPayout(difference / 100)}</Badge>
+                      ) : isPaid ? (
                         <Badge tone="success">Выплачено</Badge>
                       ) : (
-                        <Badge tone="warning">Ожидает</Badge>
+                        <Badge tone="warning">{payments ? "Частично" : "Ожидает"}</Badge>
                       )}
                     </td>
                   </>
@@ -254,7 +265,6 @@ export default function ExpenseTable({
                     {trackMonthlyPayments &&
                       periodMonth &&
                       !isEditingPayment &&
-                      isPaid &&
                       payment && (
                         <Button
                           type="button"
@@ -262,10 +272,10 @@ export default function ExpenseTable({
                           variant="secondary"
                           onClick={() => onStartPaymentEdit?.(payment)}
                         >
-                          Сумма
+                          {payments && payments.count > 1 ? "Последняя выплата" : "Сумма"}
                         </Button>
                       )}
-                    {trackMonthlyPayments && periodMonth && !isPaid && (
+                    {trackMonthlyPayments && periodMonth && !payment && (
                       <Button
                         type="button"
                         size="sm"

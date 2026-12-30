@@ -97,12 +97,12 @@ def owner_overview(db: Session, user: User, month: str) -> OwnerOverview:
         *scope, Lead.created_at >= local_day_bounds(start)[0], Lead.created_at < local_day_bounds(end)[1],
     )).one()
 
+    active = Lead.lead_status.notin_([LeadStatus.UNQUALIFIED, LeadStatus.CONVERTED])
+    second_miss = (Lead.lead_status == LeadStatus.UNQUALIFIED) & (Lead.unqualified_reason == "Вторая неявка")
     pending, missed = db.execute(select(
-        func.count(Lead.id).filter(Lead.pool_intake.is_(True), Lead.pool_accepted_at.is_(None)),
-        func.count(Lead.id).filter(Lead.appointment_at < today),
-    ).where(
-        *scope, Lead.showed_at.is_(None), Lead.lead_status.notin_([LeadStatus.UNQUALIFIED, LeadStatus.CONVERTED]),
-    )).one()
+        func.count(Lead.id).filter(active, Lead.pool_intake.is_(True), Lead.pool_accepted_at.is_(None)),
+        func.count(Lead.id).filter(Lead.appointment_at < today, Lead.client_id.is_(None), or_(active, second_miss)),
+    ).where(*scope, Lead.showed_at.is_(None))).one()
     late_tasks = db.scalar(select(func.count(ManagerTask.id)).join(Client, Client.id == ManagerTask.client_id).where(
         ManagerTask.organization_id == org, ManagerTask.status == TaskStatus.OPEN, ManagerTask.due_date < today,
         Client.organization_id == org, Client.is_deleted.is_(False), Client.archived_at.is_(None),

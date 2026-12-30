@@ -15,6 +15,7 @@ export type MobileNavItem = {
 
 function isActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
+  if (href === "/leads" && pathname.startsWith("/questionnaires") && !pathname.startsWith("/questionnaires/stats")) return true;
   if (href === "/clients/collection") return pathname.startsWith("/clients/collection");
   if (href === "/clients/contracts") {
     return (

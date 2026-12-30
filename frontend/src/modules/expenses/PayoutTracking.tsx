@@ -21,15 +21,12 @@ import type {
   CivilSharesOverview,
   MandatoryOutflowsOverview,
 } from "@/lib/types";
+import { MandatoryOutflows } from "./MandatoryOutflows";
 
 function shareRoleLabel(role: CivilShareRole): string {
   if (role === "both") return "Заключил и исполнил";
   if (role === "executor") return "Исполнил";
   return "Заключил";
-}
-
-function outflowLabel(type: "deposit" | "financial_management"): string {
-  return type === "deposit" ? "Депозит" : "Фин. управление";
 }
 
 function initials(name: string): string {
@@ -135,7 +132,6 @@ export function PayoutTracking({
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const monthLabel = formatMonthLabel(month);
-  const history = [...(outflows?.history ?? [])].reverse();
 
   const showCivil = part !== "deposit";
   const showDeposit = part !== "civil";
@@ -268,111 +264,20 @@ export function PayoutTracking({
       ) : null}
 
       {showDeposit ? (
-      <Panel
-        id="deposit-fin"
-        dot="warning"
-        title={`Депозит и фин. управление · ${monthLabel}`}
-        description="Сколько отдано по клиентам. Эти суммы по-прежнему вычитаются из прибыли, здесь их видно по месяцам."
-      >
-        {loading ? (
-          <LoadingState text="Загрузка выплат..." />
-        ) : outflows ? (
-          <>
-            <MetricStrip columns={3}>
-              <Metric label="Депозит" value={formatMoney(outflows.deposit)} tone="warning" />
-              <Metric
-                label="Фин. управление"
-                value={formatMoney(outflows.financial_management)}
-                tone="warning"
-              />
-              <Metric label="Всего за месяц" value={formatMoney(outflows.total)} />
-            </MetricStrip>
-
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-              <div>
-                <p className="type-caption mb-2">По месяцам</p>
-                <div className="overflow-x-auto rounded-lg border border-border">
-                  <table className="data-table table-cards text-xs">
-                    <thead>
-                      <tr>
-                        <th>Месяц</th>
-                        <th className="text-right">Депозит</th>
-                        <th className="text-right">Фин. упр.</th>
-                        <th className="text-right">Итого</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {history.map((row) => (
-                        <tr
-                          key={row.month}
-                          className={cn(row.month === month && "bg-surface-muted font-semibold")}
-                        >
-                          <td data-label="Месяц" className="text-foreground first-letter:uppercase">
-                            {formatMonthLabel(row.month)}
-                          </td>
-                          <td data-label="Депозит" className="tabular text-right">
-                            {formatMoney(row.deposit)}
-                          </td>
-                          <td data-label="Фин. управление" className="tabular text-right">
-                            {formatMoney(row.financial_management)}
-                          </td>
-                          <td data-label="Итого" className="tabular text-right font-semibold">
-                            {formatMoney(row.total)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div>
-                <p className="type-caption mb-2">Платежи за {monthLabel}</p>
-                {outflows.items.length === 0 ? (
-                  <EmptyState>За этот месяц выплат на депозит и фин. управление нет</EmptyState>
-                ) : (
-                  <div className="overflow-x-auto rounded-lg border border-border">
-                    <table className="data-table table-cards text-xs">
-                      <thead>
-                        <tr>
-                          <th>Клиент</th>
-                          <th>Статья</th>
-                          <th className="text-right">Сумма</th>
-                          <th>Дата</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {outflows.items.map((item, index) => (
-                          <tr key={`${item.client_id}:${item.payment_type}:${item.payment_date}:${index}`}>
-                            <td data-label="Клиент">
-                              <Link href={`/clients/${item.client_id}`} className="link-brand">
-                                {formatShortName(item.client_name)}
-                              </Link>
-                            </td>
-                            <td data-label="Статья">
-                              <Badge tone={item.payment_type === "deposit" ? "warning" : "default"}>
-                                {outflowLabel(item.payment_type)}
-                              </Badge>
-                            </td>
-                            <td data-label="Сумма" className="tabular text-right font-medium">
-                              {formatMoney(item.amount)}
-                            </td>
-                            <td data-label="Дата" className="tabular text-muted">
-                              {formatDate(item.payment_date)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-          </>
-        ) : (
-          <EmptyState>Не удалось загрузить депозит и фин. управление</EmptyState>
-        )}
-      </Panel>
+        <Panel
+          id="deposit-fin"
+          dot="warning"
+          title={`Депозит и фин. управление · ${monthLabel}`}
+          description="Каждая часть выплаты учитывается по дате, указанной в карточке клиента."
+        >
+          {loading ? (
+            <LoadingState text="Загрузка выплат..." />
+          ) : outflows ? (
+            <MandatoryOutflows data={outflows} />
+          ) : (
+            <EmptyState>Не удалось загрузить депозит и фин. управление</EmptyState>
+          )}
+        </Panel>
       ) : null}
     </>
   );

@@ -27,16 +27,16 @@ def log_audit(
     field_name: str | None = None,
     old_value: Any = None,
     new_value: Any = None,
-) -> None:
-    db.add(
-        AuditLog(
-            organization_id=user.organization_id,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            action=action,
-            field_name=field_name,
-            old_value=_serialize(old_value),
-            new_value=_serialize(new_value),
-            changed_by=user.id,
-        )
+) -> AuditLog:
+    entry = AuditLog(
+        organization_id=user.organization_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        action=action,
+        field_name=field_name,
+        old_value=_serialize(old_value),
+        new_value=_serialize(new_value),
+        changed_by=user.id,
     )
+    db.add(entry)
+    return entry

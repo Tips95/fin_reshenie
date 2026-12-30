@@ -2865,7 +2865,7 @@ export default function ClientDetailPage() {
                                           {formatMoney(record.amount)}
                                         </p>
                                         <p className="text-xs text-muted">
-                                          Месяц в отчёте: {formatDate(record.payment_date)}
+                                          Дата выплаты · {formatDate(record.payment_date)}
                                         </p>
                                       </div>
                                       {canManageMandatory ? (

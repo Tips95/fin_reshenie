@@ -16,14 +16,15 @@ import {
   Panel,
 } from "@/components/ui";
 import { ApiRequestError, dashboardApi } from "@/lib/api-client";
-import { formatAmountInput, formatMoney, formatMonthLabel, formatShortName } from "@/lib/format";
+import { formatAmountInput, formatMoney, formatMonthLabel, formatPayout, formatShortName } from "@/lib/format";
+import { watchReceipts } from "@/lib/receipt-events";
 import type { DashboardSummary, DocumentCollectionBreakdown, MandatoryPaymentBreakdown } from "@/lib/types";
 import { clientListPath } from "@/lib/client-list-filters";
 import { canManageClients, canUseQuestionnaires, getOrganizationFeatures, isCollector } from "@/lib/organization-features";
 import { useAuth } from "@/modules/auth/AuthProvider";
 import { CashDayPanel } from "@/modules/dashboard/CashDayPanel";
 import { DashboardReport, DashboardReports } from "@/modules/dashboard/DashboardReport";
-import { FinanceOverview, FinancePlan, useFinancePlan } from "@/modules/dashboard/FinancePlan";
+import { FinanceOverview, useFinancePlan } from "@/modules/dashboard/FinancePlan";
 import { OwnerOverview } from "@/modules/dashboard/OwnerOverview";
 import { WorkToday } from "@/modules/workspace/WorkToday";
 import { CollectorDashboard } from "@/modules/overdues/CollectorDashboard";
@@ -182,8 +183,11 @@ function OfficeDashboard() {
   const [month, setMonth] = useState(currentMonth);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [cashDraft, setCashDraft] = useState("");
-  const [cashActualDraft, setCashActualDraft] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [openingEdit, setCashDraft] = useState<string | null>(null);
+  const [actualEdit, setCashActualDraft] = useState<string | null>(null);
+  const cashDraft = openingEdit ?? (summary?.cash_opening_is_set ? formatAmountInput(summary.cash_opening_balance) : "");
+  const cashActualDraft = actualEdit ?? (summary ? formatAmountInput(summary.cash_on_hand) : "");
   const [cashSaving, setCashSaving] = useState(false);
   const [cashError, setCashError] = useState<string | null>(null);
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -197,17 +201,23 @@ function OfficeDashboard() {
 
   const request = useRef(0);
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       const current = ++request.current;
-      setLoading(true);
+      if (!background) setLoading(true);
       try {
         const data = normalizeSummary(await dashboardApi.summary(month));
         if (signal?.aborted || current !== request.current) return;
-        setSummary(data);
-        setCashDraft(data.cash_opening_is_set ? formatAmountInput(data.cash_opening_balance) : "");
-        setCashActualDraft(formatAmountInput(data.cash_on_hand));
+        setRefreshFailed(false);
+        // Сохраняем открытые разделы и черновики кассы при фоновом обновлении.
+        setSummary(previous => background && JSON.stringify(previous) === JSON.stringify(data) ? previous : data);
+        if (!background) {
+          setCashDraft(null);
+          setCashActualDraft(null);
+        }
       } catch {
-        if (!signal?.aborted && current === request.current) setSummary(null);
+        if (signal?.aborted || current !== request.current) return;
+        if (background) setRefreshFailed(true);
+        else setSummary(null);
       } finally {
         if (!signal?.aborted && current === request.current) setLoading(false);
       }
@@ -267,6 +277,17 @@ function OfficeDashboard() {
     return () => controller.abort();
   }, [load]);
 
+  const refreshReceipts = useCallback(() => {
+    if (isOwner && !loading && !cashSaving && document.visibilityState === "visible") {
+      void load(undefined, true);
+    }
+  }, [isOwner, loading, cashSaving, load]);
+
+  useEffect(() => {
+    if (!isOwner) return;
+    return watchReceipts(refreshReceipts);
+  }, [isOwner, refreshReceipts]);
+
   const openTasksCount = summary?.open_tasks_count ?? 0;
   const cashOutThisMonth =
     Number(summary?.mandatory_paid_this_month?.total ?? 0) + Number(summary?.expenses_paid_this_month ?? 0);
@@ -291,8 +312,7 @@ function OfficeDashboard() {
     ...(showQuestionnaires
       ? [
           { href: "/questionnaires/new", label: "Новый лид" },
-          { href: "/leads", label: "Входящие" },
-          { href: "/questionnaires", label: "Анкеты" },
+          { href: "/leads", label: "Заявки" },
         ]
       : []),
     ...(features.tasks && !isOwner ? [{ href: "/tasks", label: openTasksCount ? `Задачи · ${openTasksCount}` : "Задачи" }] : []),
@@ -362,6 +382,12 @@ function OfficeDashboard() {
           }
         />
 
+        {refreshFailed && (
+          <div className="alert-danger flex flex-wrap items-center justify-between gap-2" role="alert">
+            Не удалось обновить дашборд. Показаны предыдущие суммы.
+            <Button size="sm" variant="secondary" onClick={refreshReceipts}>Обновить</Button>
+          </div>
+        )}
         {!isOwner && <WorkToday />}
         {isOwner ? (
           <PaymentRemindersModal open={remindersOpen} onClose={() => setRemindersOpen(false)} month={month} />
@@ -378,8 +404,14 @@ function OfficeDashboard() {
 
         {isOwner ? (
           <>
-            <OwnerOverview summary={summary} tasks={features.tasks} />
-            <h2 className="pt-2 text-lg font-bold">Касса и обязательства</h2>
+            <OwnerOverview summary={summary} tasks={features.tasks} onReceiptsMismatch={refreshReceipts} />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <h2 className="text-lg font-bold">Касса и обязательства</h2>
+              {features.expenses && <div className="flex flex-wrap gap-4 text-sm">
+                <Link href={`/expenses?month=${month}&section=overview`} className={PANEL_LINK}>Финансовый план →</Link>
+                <Link href={`/expenses?month=${month}&section=payroll`} className={PANEL_LINK}>Ведомость →</Link>
+              </div>}
+            </div>
             <FinanceOverview summary={summary} finance={finance} />
           </>
         ) : (
@@ -419,7 +451,7 @@ function OfficeDashboard() {
                 <DashboardReport
                   id="dash-flow"
                   label="Движение денег"
-                  value={formatMoney(summary.month_net_flow)}
+                  value={formatPayout(summary.month_net_flow)}
                   title={`Движение денег за ${monthLabel}`}
                   description="Поступления и выплаты без остатка с прошлого месяца."
                 >
@@ -441,7 +473,7 @@ function OfficeDashboard() {
                         sign="+"
                         label="Гражданские дела"
                         hint="Фактические оплаты по делам"
-                        value={formatMoney(summary.civil_income_this_month)}
+                        value={formatPayout(summary.civil_income_this_month)}
                       />
                       <LedgerRow
                         sign="−"
@@ -475,7 +507,7 @@ function OfficeDashboard() {
                               : "text-status-danger-text"
                           }`}
                         >
-                          {formatMoney(summary.month_net_flow)}
+                          {formatPayout(summary.month_net_flow)}
                         </span>
                       </div>
                     </div>
@@ -594,7 +626,7 @@ function OfficeDashboard() {
                           disabled={cashSaving}
                           onClick={handleCarryForwardCash}
                         >
-                          Перенести {formatMoney(summary.cash_on_hand)} на{" "}
+                          Перенести {formatPayout(summary.cash_on_hand)} на{" "}
                           {formatMonthLabel(nextMonth(month))}
                         </Button>
                       </div>
@@ -639,7 +671,7 @@ function OfficeDashboard() {
                     />
                     <Metric
                       label={`Поступило за ${monthLabel}`}
-                      value={formatMoney(summary.cash_in_this_month)}
+                      value={formatPayout(summary.cash_in_this_month)}
                       tone="success"
                       hint="Рассрочка, сбор документов, гражданка"
                     />
@@ -651,7 +683,7 @@ function OfficeDashboard() {
                     />
                     <Metric
                       label="Сейчас в кассе"
-                      value={formatMoney(summary.cash_on_hand)}
+                      value={formatPayout(summary.cash_on_hand)}
                       tone={cashPositive ? "success" : "danger"}
                     />
                   </MetricStrip>
@@ -663,7 +695,7 @@ function OfficeDashboard() {
                   title="Расходы организации"
                   description="Плановые статьи и разовые траты за выбранный месяц."
                   action={
-                    <Link href={`/expenses?month=${month}#one-time`} className={PANEL_LINK}>
+                    <Link href={`/expenses?month=${month}&section=one-time`} className={PANEL_LINK}>
                       Управление
                     </Link>
                   }
@@ -693,8 +725,8 @@ function OfficeDashboard() {
                   value={formatMoney(summary.mandatory_paid_this_month.total)}
                   description="Депозит, финансовое управление и госпошлина по каждой статье."
                   action={
-                    <Link href={`/expenses?month=${month}#deposit-fin`} className={PANEL_LINK}>
-                      По месяцам
+                    <Link href={`/expenses?month=${month}&section=deposit-fin`} className={PANEL_LINK}>
+                      Депозит и фин. управление по дням
                     </Link>
                   }
                 >
@@ -750,7 +782,6 @@ function OfficeDashboard() {
                     неоплаченные {formatMoney(summary.expenses_remaining_this_month)}.
                   </p>
                 </DashboardReport>
-                <FinancePlan finance={finance} />
               </>
             }
             clients={
@@ -857,7 +888,7 @@ function OfficeDashboard() {
                 <DashboardReport
                   id="dash-civil"
                   label="Гражданские дела"
-                  value={formatMoney(summary.civil_income_this_month)}
+                  value={formatPayout(summary.civil_income_this_month)}
                   description="Доход — фактические оплаты по дате оплаты. Число дел — по дате обращения."
                   action={
                     <Link href="/civil-cases" className={PANEL_LINK}>
@@ -868,7 +899,7 @@ function OfficeDashboard() {
                   <MetricStrip columns={2}>
                     <Metric
                       label={`Доход за ${monthLabel}`}
-                      value={formatMoney(summary.civil_income_this_month)}
+                      value={formatPayout(summary.civil_income_this_month)}
                       tone="success"
                     />
                     <Metric
@@ -876,7 +907,7 @@ function OfficeDashboard() {
                       value={summary.civil_cases_this_month}
                       tone="brand"
                     />
-                    <Metric label="Доход всего" value={formatMoney(summary.civil_income_total)} />
+                    <Metric label="Доход всего" value={formatPayout(summary.civil_income_total)} />
                     <Metric label="Всего дел" value={summary.civil_cases_total} />
                   </MetricStrip>
                 </DashboardReport>

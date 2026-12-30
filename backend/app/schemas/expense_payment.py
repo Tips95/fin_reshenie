@@ -15,6 +15,7 @@ class ExpensePaymentCreate(BaseModel):
 
 
 class ExpensePaymentUpdate(BaseModel):
+    confirm_overpayment: bool = False
     amount: Decimal | None = Field(default=None, gt=0, decimal_places=2)
     payment_date: date | None = None
     period_month: date | None = None

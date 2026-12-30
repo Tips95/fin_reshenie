@@ -6,9 +6,10 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, engine
-from app.models import BankruptcyRecognition, BankruptcyRequest, Base, LeadDistribution
+from app.models import BankruptcyRecognition, BankruptcyRequest, Base, LeadDistribution, SalaryAssignment
 import app.models  # noqa: F401
 from app.models.client import Client
+from app.models.operation import AuditDetail, OperationReceipt
 from app.models.client_mandatory_payment import ClientMandatoryPayment
 from app.models.enums import ClientStatus, EngagementStage, ProcedureStage
 from app.models.installment_plan import InstallmentPlan
@@ -103,6 +104,9 @@ def ensure_schema_updates() -> None:
     inspector = inspect(engine)
     if engine.dialect.name == "sqlite":
         LeadDistribution.__table__.create(engine, checkfirst=True)
+        SalaryAssignment.__table__.create(engine, checkfirst=True)
+        OperationReceipt.__table__.create(engine, checkfirst=True)
+        AuditDetail.__table__.create(engine, checkfirst=True)
         BankruptcyRequest.__table__.create(engine, checkfirst=True)
         BankruptcyRecognition.__table__.create(engine, checkfirst=True)
         _add_missing_columns("bankruptcy_recognitions", [

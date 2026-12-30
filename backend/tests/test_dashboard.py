@@ -49,7 +49,11 @@ def patch_civil_income(monkeypatch, stats: CivilIncomeStats | None = None) -> No
     )
 
 
-def patch_paid_expenses(monkeypatch, paid: Decimal = Decimal("0.00")) -> None:
+def patch_paid_expenses(monkeypatch, paid: Decimal = Decimal("0.00"), planned: Decimal = Decimal("0.00")) -> None:
+    monkeypatch.setattr(
+        "app.services.dashboard.monthly_budget",
+        lambda *_args, **_kwargs: [SimpleNamespace(pending=max(Decimal("0.00"), planned - paid))],
+    )
     monkeypatch.setattr(
         "app.services.dashboard.paid_fixed_expenses_total",
         lambda *_args, **_kwargs: paid,
@@ -448,7 +452,7 @@ class TestDashboardSummary:
                 income_this_month=Decimal("5000.00"),
             ),
         )
-        patch_paid_expenses(monkeypatch, Decimal("400.00"))
+        patch_paid_expenses(monkeypatch, Decimal("400.00"), Decimal("1000.00"))
         patch_cash_balance(monkeypatch, Decimal("500000.00"))
 
         summary = get_dashboard_summary(db, make_user())
@@ -588,7 +592,7 @@ class TestDashboardSummary:
             lambda *_args, **_kwargs: (Decimal("5000.00"), Decimal("5000.00"), Decimal("0.00")),
         )
         patch_civil_income(monkeypatch)
-        patch_paid_expenses(monkeypatch, Decimal("2000.00"))
+        patch_paid_expenses(monkeypatch, Decimal("2000.00"), Decimal("5000.00"))
         patch_cash_balance(monkeypatch, Decimal("100000.00"))
         client.full_name = "Иванов Иван"
 

@@ -4,19 +4,23 @@ const sections = [
   { id: "overview", label: "Обзор", area: "Обзор" },
   { id: "one-time", label: "Разовые", area: "Расходы" },
   { id: "production", label: "Производственные", area: "Расходы" },
-  { id: "add-expense", label: "Новая статья", area: "Расходы" },
+  { id: "payroll", label: "Ведомость", area: "Выплаты" },
   { id: "salary", label: "Оклады", area: "Выплаты" },
-  { id: "manager-payouts", label: "Менеджеры", area: "Выплаты" },
-  { id: "agent-payouts", label: "Удалённые", area: "Выплаты" },
-  { id: "civil-shares", label: "Гражданские дела", area: "Выплаты" },
-  { id: "history", label: "История выплат", area: "Выплаты" },
+  { id: "history", label: "История", area: "Выплаты" },
   { id: "deposit-fin", label: "Обязательные платежи", area: "Обязательные платежи" },
 ] as const;
 
-export type ExpenseSection = (typeof sections)[number]["id"];
+const breakdowns = [
+  { id: "payroll", label: "Все сотрудники" },
+  { id: "manager-payouts", label: "Менеджеры · договоры" },
+  { id: "agent-payouts", label: "Удалённые · комиссии и премии" },
+  { id: "civil-shares", label: "Гражданские дела · доли" },
+] as const;
+export type ExpenseSection = (typeof sections)[number]["id"] | (typeof breakdowns)[number]["id"];
 
 export function readSection(hash: string): ExpenseSection {
-  return sections.find(item => item.id === hash.slice(1))?.id ?? "overview";
+  if (hash === "#add-expense") return "production";
+  return [...sections, ...breakdowns].find(item => item.id === hash.slice(1))?.id ?? "overview";
 }
 
 export function FinanceNav({ section, onSelect, busy }: {
@@ -24,7 +28,9 @@ export function FinanceNav({ section, onSelect, busy }: {
   onSelect?: (section: ExpenseSection) => void;
   busy?: boolean;
 }) {
-  const current = sections.find(item => item.id === section)?.area;
+  const payroll = breakdowns.some(row => row.id === section);
+  const selected = payroll ? "payroll" : section;
+  const current = sections.find(item => item.id === selected)?.area;
   const siblings = sections.filter(item => item.area === current);
   const areas = sections.filter((item, i) => sections.findIndex(row => row.area === item.area) === i);
   return (
@@ -38,7 +44,7 @@ export function FinanceNav({ section, onSelect, busy }: {
               {area}
             </button>
           ) : (
-            <Link key={area} className={style} href={`/expenses#${id}`}>{area}</Link>
+            <Link key={area} className={style} href={`/expenses?section=${id}`}>{area}</Link>
           );
         })}
         <Link className={section === "overdues" ? "tab-pill-active" : "tab-pill-inactive"}
@@ -47,8 +53,8 @@ export function FinanceNav({ section, onSelect, busy }: {
       {siblings.length > 1 && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-border px-1">
           {siblings.map(({ id, label }) => (
-            <button key={id} type="button" disabled={busy} aria-pressed={section === id}
-              className={`border-b-2 py-2 text-[13px] font-medium ${section === id
+            <button key={id} type="button" disabled={busy} aria-pressed={selected === id}
+              className={`border-b-2 py-2 text-[13px] font-medium ${selected === id
                 ? "border-brand-600 text-brand-700" : "border-transparent text-muted hover:text-foreground"}`}
               onClick={() => onSelect?.(id)}>
               {label}
@@ -56,6 +62,13 @@ export function FinanceNav({ section, onSelect, busy }: {
           ))}
         </div>
       )}
+      {payroll && <label className="flex flex-wrap items-center gap-2 text-sm text-muted">
+        Вид ведомости
+        <select value={section} disabled={busy} onChange={event => onSelect?.(event.target.value as ExpenseSection)}
+          className="max-w-full rounded-lg border border-border bg-surface px-3 py-2 text-foreground">
+          {breakdowns.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}
+        </select>
+      </label>}
     </nav>
   );
 }

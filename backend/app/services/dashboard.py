@@ -38,6 +38,8 @@ from app.services.client_finances import contract_totals_by_client, sum_active_c
 from app.services.expense_totals import monthly_expenses_total, paid_fixed_expenses_total
 from app.services.overdues import clients_overdue_summaries, total_overdue_amount
 from app.services.phone import month_bounds
+from app.services.payroll import monthly_budget
+from app.core.time import local_today
 from app.services.schedule_dates import effective_due_date
 
 
@@ -447,11 +449,9 @@ def get_dashboard_summary(
         month_end=month_end,
         include_one_time=True,
     )
-    paid_towards_plan = paid_fixed_expenses_total(
-        db, user.organization_id, month_start=month_start, month_end=month_end, by_period=True
-    )
-    expenses_remaining_this_month = max(
-        Decimal("0.00"), fixed_monthly_expenses - paid_towards_plan
+    expenses_remaining_this_month = sum(
+        (line.pending for line in monthly_budget(db, user.organization_id, month_start, local_today())),
+        Decimal("0.00"),
     )
     cash_in_this_month = cash_received_this_month + civil_income.income_this_month
     cash_on_hand = (

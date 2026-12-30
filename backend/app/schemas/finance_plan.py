@@ -50,8 +50,64 @@ class SalaryLine(BaseModel):
     label: str
     employee_id: UUID | None = None
     entry_id: UUID | None = None
+    expense_id: UUID | None = None
     accrued: Decimal
     paid: Decimal
+
+
+class SalaryLink(Period):
+    employee_id: UUID | None
+    previous_employee_id: UUID | None
+
+
+class PayoutDetail(BaseModel):
+    reference_id: UUID
+    date: date
+    name: str
+    reason: str
+    share_role: Literal["manager", "executor", "both"] | None = None
+    amount: Decimal
+    collected: bool | None
+
+
+class PayoutPart(SalaryLine):
+    details: list[PayoutDetail]
+
+
+class StaffMember(Employee):
+    role: str
+    active: bool
+
+
+class EmployeePayout(StaffMember):
+    parts: list[PayoutPart]
+    salary: Decimal
+    contracts: Decimal
+    civil: Decimal
+    operator: Decimal
+    other: Decimal
+    accrued: Decimal
+    paid: Decimal
+    outstanding: Decimal
+    revision: str
+
+
+class PayoutSheet(Period):
+    overlap: Decimal
+    overlap_limit: Decimal
+    confirmed: bool
+    staff: list[StaffMember]
+    employees: list[EmployeePayout]
+    unassigned: list[PayoutPart]
+    accrued: Decimal
+    paid: Decimal
+    outstanding: Decimal
+
+
+class PayoutConfirmation(Period):
+    employee_id: UUID
+    revision: str = Field(min_length=64, max_length=64)
+    amount: Amount = Field(gt=0)
 
 
 class Payroll(BaseModel):

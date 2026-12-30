@@ -1,5 +1,6 @@
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from "./auth-storage";
 import { getApiUrl } from "./api";
+import { receiptChanged } from "./receipt-events";
 import type {
   AgentAwardItem,
   AgentRanking,
@@ -678,17 +679,17 @@ export const documentCollectionApi = {
     apiFetch<import("./types").DocumentCollection>(
       `/clients/${clientId}/document-collection`,
       { method: "PATCH", body: JSON.stringify(data) },
-    ),
+    ).then(receiptChanged),
   recordPayment: (clientId: string, paymentDate: string, paymentMethod: import("./types").PaymentMethod) =>
     apiFetch<import("./types").DocumentCollection>(
       `/clients/${clientId}/document-collection/record`,
       { method: "POST", body: JSON.stringify({ payment_date: paymentDate, payment_method: paymentMethod }) },
-    ),
+    ).then(receiptChanged),
   unrecordPayment: (clientId: string) =>
     apiFetch<import("./types").DocumentCollection>(
       `/clients/${clientId}/document-collection/unrecord`,
       { method: "POST" },
-    ),
+    ).then(receiptChanged),
   convertToBankruptcy: (
     clientId: string,
     data: {
@@ -927,9 +928,9 @@ export const civilCasesApi = {
     apiFetch<CivilCase>(`/civil-cases/${id}/payments`, {
       method: "POST",
       body: JSON.stringify(data),
-    }),
+    }).then(receiptChanged),
   deletePayment: (id: string, paymentId: string) =>
-    apiFetch<CivilCase>(`/civil-cases/${id}/payments/${paymentId}`, { method: "DELETE" }),
+    apiFetch<CivilCase>(`/civil-cases/${id}/payments/${paymentId}`, { method: "DELETE" }).then(receiptChanged),
   uploadDocument: (id: string, file: File, kind: CivilCaseDocumentKind) =>
     uploadFiles<CivilCase>(`/civil-cases/${id}/documents?kind=${kind}`, [file], "files"),
   uploadDocuments: (id: string, files: File[], kind: CivilCaseDocumentKind) =>
@@ -1117,17 +1118,17 @@ export const mandatoryPaymentsApi = {
     apiFetch<MandatoryPayment>(`/clients/${clientId}/mandatory-payments/${paymentId}`, {
       method: "PATCH",
       body: JSON.stringify(data),
-    }),
+    }).then(receiptChanged),
   record: (clientId: string, paymentId: string, data: Record<string, unknown>) =>
     apiFetch<MandatoryPayment>(`/clients/${clientId}/mandatory-payments/${paymentId}/record`, {
       method: "POST",
       body: JSON.stringify(data),
-    }),
+    }).then(receiptChanged),
   deleteRecord: (clientId: string, paymentId: string, recordId: string) =>
     apiFetch<MandatoryPayment>(
       `/clients/${clientId}/mandatory-payments/${paymentId}/records/${recordId}`,
       { method: "DELETE" },
-    ),
+    ).then(receiptChanged),
   updateRecord: (
     clientId: string,
     paymentId: string,
@@ -1140,7 +1141,7 @@ export const mandatoryPaymentsApi = {
         method: "PATCH",
         body: JSON.stringify(data),
       },
-    ),
+    ).then(receiptChanged),
 };
 
 export const installmentApi = {
@@ -1171,10 +1172,10 @@ export const paymentsApi = {
     return apiFetch<Payment[]>(`/payments${query}`);
   },
   create: (data: PaymentCreate) =>
-    apiFetch<Payment>("/payments", { method: "POST", body: JSON.stringify(data) }),
-  delete: (id: string) => apiFetch<void>(`/payments/${id}`, { method: "DELETE" }),
+    apiFetch<Payment>("/payments", { method: "POST", body: JSON.stringify(data) }).then(receiptChanged),
+  delete: (id: string) => apiFetch<void>(`/payments/${id}`, { method: "DELETE" }).then(receiptChanged),
   update: (id: string, data: Partial<Pick<Payment, "payment_date" | "amount" | "comment" | "payment_method">>) =>
-    apiFetch<Payment>(`/payments/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+    apiFetch<Payment>(`/payments/${id}`, { method: "PATCH", body: JSON.stringify(data) }).then(receiptChanged),
   downloadReceipt: (id: string, fallbackFilename = "receipt.pdf") =>
     downloadFile(`/payments/${id}/receipt`, fallbackFilename),
   sendReceiptWhatsapp: (id: string) =>

@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.api.civil_cases import router as civil_router
 from app.api.dashboard import router
 from app.api.deps import get_current_active_user
 from app.core.database import get_db
@@ -15,6 +16,58 @@ from app.models import (
     ManagerTask, Organization, Payment, User,
 )
 from app.models.enums import DocumentCollectionStatus, EngagementStage, TaskType, UserRole
+
+
+def test_deleted_civil_payment_reduces_dashboard_receipts_in_payment_month():
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    app = FastAPI()
+    app.include_router(router, prefix="/dashboard")
+    app.include_router(civil_router, prefix="/civil-cases")
+
+    def session():
+        with Session(engine, autoflush=False) as db:
+            yield db
+
+    with Session(engine, expire_on_commit=False) as db, TestClient(app) as api:
+        owner = User(organization=Organization(name="Офис"), full_name="Руководитель",
+                     role=UserRole.OWNER, password_hash="x")
+        db.add(owner)
+        db.flush()
+        case = CivilCase(organization_id=owner.organization_id, full_name="Иван", subject="Спор",
+                         appeal_date=date(2026, 11, 12), price=25000, concluding_manager_id=owner.id)
+        db.add_all([
+            CivilCasePayment(organization_id=owner.organization_id, civil_case=case,
+                             amount=2000, payment_date=date(2026, 11, 13)),
+            CivilCasePayment(organization_id=owner.organization_id, civil_case=case,
+                             amount=5000, payment_date=date(2026, 12, 9)),
+        ])
+        db.commit()
+        app.dependency_overrides[get_db] = session
+        app.dependency_overrides[get_current_active_user] = lambda: owner
+        path = f"/civil-cases/{case.id}/payments"
+        added = api.post(path, json={"amount": "7100.25", "payment_date": "2026-12-09", "payment_method": "cash"})
+        assert added.status_code == 200
+        payment_id, = [p["id"] for p in added.json()["payments"] if Decimal(p["amount"]) == Decimal("7100.25")]
+
+        def verify(amount):
+            summary = api.get("/dashboard/summary?month=2026-12").json()
+            graph = api.get("/dashboard/overview?month=2026-12").json()
+            assert Decimal(summary["cash_in_this_month"]) == amount
+            assert Decimal(summary["civil_income_this_month"]) == amount
+            assert Decimal(summary["cash_on_hand"]) == amount
+            assert Decimal(graph["daily"][8]) == amount
+            assert Decimal(graph["previous"][12]) == 2000
+            assert Decimal(summary["civil_income_total"]) == amount + 2000
+
+        verify(Decimal("12100.25"))
+        deleted = api.delete(f"{path}/{payment_id}")
+        assert deleted.status_code == 200
+        assert Decimal(deleted.json()["paid_total"]) == 7000
+        verify(Decimal("5000.00"))
+        assert api.delete(f"{path}/{payment_id}").status_code == 404
+        verify(Decimal("5000.00"))
+    engine.dispose()
 
 
 def test_owner_overview(monkeypatch):

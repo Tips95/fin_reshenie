@@ -1,6 +1,7 @@
 from app.models.agent_award import AgentAward
 from app.models.agent_message import AgentMessage
 from app.models.audit_log import AuditLog
+from app.models.operation import AuditDetail, OperationReceipt
 from app.models.bankruptcy import BankruptcyRecognition, BankruptcyRequest
 from app.models.base import Base
 from app.models.cash_balance import CashBalance
@@ -25,7 +26,7 @@ from app.models.one_time_expense import OneTimeExpense
 from app.models.operating_expense import ExpenseBudget, OperatingExpense
 from app.models.organization import Organization
 from app.models.payment import Payment, PaymentAllocation
-from app.models.payroll import FinanceSnapshot, PayrollCoverage, PayrollEntry
+from app.models.payroll import FinanceSnapshot, PayrollCoverage, PayrollEntry, SalaryAssignment
 from app.models.push_subscription import PushDelivery, PushSubscription, VapidKey
 from app.models.payment_schedule import PaymentSchedule
 from app.models.pricing_tier import PricingTier
@@ -39,6 +40,8 @@ __all__ = [
     "AgentAward",
     "AgentMessage",
     "AuditLog",
+    "AuditDetail",
+    "OperationReceipt",
     "BankruptcyRecognition",
     "BankruptcyRequest",
     "Base",
@@ -70,6 +73,7 @@ __all__ = [
     "PaymentAllocation",
     "PayrollCoverage",
     "PayrollEntry",
+    "SalaryAssignment",
     "PaymentSchedule",
     "PoolLeadAssignment",
     "PricingTier",

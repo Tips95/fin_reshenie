@@ -10,6 +10,8 @@ from app.core.database import get_db
 from app.models.enums import AuditAction, ExpenseCategory, ExpenseGroup
 from app.models.expense_payment import ExpensePayment
 from app.models.one_time_expense import OneTimeExpense
+from app.models.operation import OperationReceipt
+from app.models.organization import Organization
 from app.models.operating_expense import ExpenseBudget, OperatingExpense
 from app.models.user import User
 from app.schemas.expense_payment import (
@@ -32,6 +34,7 @@ from app.schemas.operating_expense import (
 from app.services.audit import log_audit
 from app.services.cash_day import notify_cash_correction
 from app.services.expense_totals import expense_plan
+from app.services.payouts import check_salary_payment, lock_payouts
 from app.services.phone import month_bounds
 
 router = APIRouter()
@@ -43,8 +46,10 @@ def get_organization_expense(
     expense_id: UUID,
     organization_id: UUID,
 ) -> OperatingExpense:
-    expense = db.get(OperatingExpense, expense_id)
-    if expense is None or expense.organization_id != organization_id:
+    expense = db.scalar(select(OperatingExpense).where(
+        OperatingExpense.id == expense_id, OperatingExpense.organization_id == organization_id,
+    ).with_for_update())
+    if expense is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Расход не найден")
     return expense
 
@@ -129,7 +134,12 @@ def create_operating_expense(
 ) -> OperatingExpense:
     month = _budget_month(period_month)
     data = payload.model_dump()
-    data["expense_group"] = _default_expense_group(payload.category)
+    group = _default_expense_group(payload.category)
+    if "expense_group" in payload.model_fields_set and payload.expense_group != group:
+        raise HTTPException(422, "Категория не соответствует группе расходов")
+    data["expense_group"] = group
+    if group == ExpenseGroup.PRODUCTION:
+        data["pay_day"] = None
     expense = OperatingExpense(
         organization_id=current_user.organization_id,
         **data,
@@ -207,14 +217,18 @@ def create_expense_payment(
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
 ) -> ExpensePayment:
+    lock_payouts(db, current_user)
     expense = get_organization_expense(
         db, expense_id=expense_id, organization_id=current_user.organization_id
     )
+    period = _normalize_period_month(payload.period_month)
+    if expense.category == ExpenseCategory.SALARY or expense.expense_group == ExpenseGroup.SALARY_PROJECT:
+        check_salary_payment(db, expense, period, payload.amount)
     payment = ExpensePayment(
         expense_id=expense.id,
         amount=payload.amount,
         payment_date=payload.payment_date,
-        period_month=_normalize_period_month(payload.period_month),
+        period_month=period,
         comment=payload.comment,
         created_by=current_user.id,
     )
@@ -240,11 +254,27 @@ def update_expense_payment(
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
 ) -> ExpensePayment:
+    lock_payouts(db, current_user)
     payment = get_organization_payment(
         db, payment_id=payment_id, organization_id=current_user.organization_id
     )
+    expense = get_organization_expense(
+        db, expense_id=payment.expense_id, organization_id=current_user.organization_id,
+    )
+    db.refresh(payment, with_for_update=True)
     previous_day = payment.payment_date
-    updates = payload.model_dump(exclude_unset=True)
+    updates = payload.model_dump(exclude_unset=True, exclude={"confirm_overpayment"})
+    if any(v is None and k != "comment" for k, v in updates.items()):
+        raise HTTPException(422, "Заполните сумму и дату выплаты")
+    if "period_month" in updates:
+        updates["period_month"] = _normalize_period_month(updates["period_month"])
+    period = updates.get("period_month", payment.period_month)
+    amount = updates.get("amount", payment.amount)
+    if (expense.category == ExpenseCategory.SALARY or expense.expense_group == ExpenseGroup.SALARY_PROJECT) and (
+        amount > payment.amount or period != payment.period_month
+    ):
+        check_salary_payment(db, expense, period, amount, editing=payment.id,
+                             confirmed=payload.confirm_overpayment)
 
     for field, value in updates.items():
         old_value = getattr(payment, field)
@@ -278,6 +308,10 @@ def _change_budget(
     )
     if expense is None:
         raise HTTPException(404, "Расход не найден")
+    category = updates.get("category", expense.category)
+    group = updates.get("expense_group", expense.expense_group)
+    if group != expense.expense_group or (category != expense.category and _default_expense_group(category) != group):
+        raise HTTPException(422, "Нельзя менять группу действующей статьи. Добавьте новую статью в нужной группе.")
     versions = list(db.scalars(
         select(ExpenseBudget).where(ExpenseBudget.expense_id == expense_id)
         .order_by(ExpenseBudget.effective_month.desc())
@@ -391,8 +425,24 @@ def create_one_time_expense(
     current_user: User = Depends(require_owner),
     db: Session = Depends(get_db),
 ) -> OneTimeExpense:
+    org = current_user.organization_id
+    lock_payouts(db, current_user)
+    db.scalar(select(Organization.id).where(Organization.id == org).with_for_update())
+    key = (org, "one_time", org, payload.operation_id)
+    receipt = db.get(OperationReceipt, key)
+    if receipt is not None:
+        previous = db.get(OneTimeExpense, receipt.record_id)
+        if (previous and previous.organization_id == org and previous.created_by == current_user.id
+                and previous.name == payload.name.strip() and previous.amount == payload.amount
+                and previous.period_month == _normalize_period_month(payload.period_month)
+                and (payload.expense_date is None or previous.expense_date == payload.expense_date)
+                and previous.comment == payload.comment):
+            return previous
+        raise HTTPException(409, "Расход уже сохранён, изменён или удалён. Проверьте список.")
+    if not payload.name.strip():
+        raise HTTPException(422, "Укажите название расхода")
     expense = OneTimeExpense(
-        organization_id=current_user.organization_id,
+        organization_id=org,
         name=payload.name.strip(),
         amount=payload.amount,
         period_month=_normalize_period_month(payload.period_month),
@@ -402,6 +452,8 @@ def create_one_time_expense(
     )
     db.add(expense)
     db.flush()
+    db.add(OperationReceipt(organization_id=org, kind="one_time", scope_id=org,
+                            operation_id=payload.operation_id, record_id=expense.id))
     log_audit(
         db,
         user=current_user,
@@ -427,7 +479,11 @@ def update_one_time_expense(
     )
     previous_day = expense.expense_date
     updates = payload.model_dump(exclude_unset=True)
-    if "name" in updates and updates["name"] is not None:
+    if any(v is None and k != "comment" for k, v in updates.items()) or (
+        "name" in updates and not updates["name"].strip()
+    ):
+        raise HTTPException(422, "Заполните название, сумму и дату расхода")
+    if "name" in updates:
         updates["name"] = updates["name"].strip()
     if "period_month" in updates and updates["period_month"] is not None:
         updates["period_month"] = _normalize_period_month(updates["period_month"])

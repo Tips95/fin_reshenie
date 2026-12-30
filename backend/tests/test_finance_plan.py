@@ -12,10 +12,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api.deps import get_current_active_user
+from app.api.audit_logs import router as audit_router
 from app.api.finance_plan import router
+from app.api.operating_expenses import router as expenses_router
 from app.core.database import get_db
 from app.models import (
-    Base, CashBalance, CivilCase, CivilCasePayment, Client, ClientMandatoryPayment,
+    AgentAward, AuditLog, Base, CashBalance, CivilCase, CivilCasePayment, Client, ClientMandatoryPayment,
     ClientQuestionnaire, DocumentCollection, ExpensePayment, InstallmentPlan, OneTimeExpense, OperatingExpense,
     Organization, Payment, PaymentSchedule, User,
 )
@@ -49,6 +51,8 @@ def ledger(monkeypatch):
         db.commit()
         app = FastAPI()
         app.include_router(router, prefix=URL)
+        app.include_router(expenses_router, prefix="/operating-expenses")
+        app.include_router(audit_router, prefix="/audit-logs")
         app.dependency_overrides[get_db] = lambda: db
         app.dependency_overrides[get_current_active_user] = lambda: owner
         with TestClient(app) as api:
@@ -175,6 +179,174 @@ def test_commission_sources_and_operator(ledger):
         changed = finance_plan(db, owner, MONTH).period
         assert changed.payroll.paid == (5500 if paid else 4000)
         assert changed.free == plan.period.free
+
+
+def _sheet(api, month=MONTH):
+    response = api.get(URL + "/payouts", params={"month": month})
+    assert response.status_code == 200
+    return response.json()
+
+
+def _confirm(api, row):
+    return api.post(URL + "/payouts/confirm", json={
+        "month": MONTH, "employee_id": row["id"], "amount": row["outstanding"], "revision": row["revision"],
+    })
+
+
+def test_employee_payout_includes_linked_salary_and_settles_only_the_balance(ledger):
+    db, owner, foreign, api = ledger
+    org = owner.organization_id
+    salary = OperatingExpense(organization_id=org, category=ExpenseCategory.SALARY, name="Оклад 1",
+                              amount=20000, pay_day=15)
+    client = _client(owner)
+    paid = _client(owner, manager_first_commission_collected=True)
+    case = CivilCase(organization_id=org, price=10001, full_name="Дело", appeal_date=TODAY, subject="Спор",
+                     concluding_manager_id=owner.id, assigned_executor_id=owner.id)
+    db.add_all([
+        client, paid, case, _client(foreign),
+        DocumentCollection(client=client, manager_commission=1000, status=DocumentCollectionStatus.PAID, paid_date=TODAY),
+        ExpensePayment(expense=salary, period_month=START, payment_date=TODAY, amount=7000, created_by=owner.id),
+    ])
+    db.commit()
+    assert api.post(URL + "/entries", json={"month": MONTH, "employee_id": str(owner.id),
+                                            "amount": "500.05", "label": "Доплата"}).status_code == 204
+    sheet = _sheet(api)
+    assert len(sheet["employees"]) == len(sheet["staff"]) == len(sheet["unassigned"]) == 1
+    assert Decimal(sheet["outstanding"]) == Decimal("14500.45")
+    link = URL + f"/salaries/{salary.id}"
+    assignment = {"month": MONTH, "employee_id": str(owner.id), "previous_employee_id": None}
+    assert api.put(link, json=assignment).status_code == 204
+    assert api.put(link, json=assignment).status_code == 409
+    assert _sheet(api, "2026-11")["unassigned"][0]["expense_id"] == str(salary.id)
+    assert _sheet(api, "2027-01")["employees"][0]["id"] == str(owner.id)
+    sheet = _sheet(api)
+    row, = sheet["employees"]
+    assert not sheet["unassigned"]
+    assert Decimal(row["contracts"]) == 20000 and Decimal(row["civil"]) == Decimal("4000.40")
+    assert Decimal(row["salary"]) == 20000 and Decimal(row["paid"]) == 17000
+    assert Decimal(row["outstanding"]) == Decimal("27500.45") == Decimal(sheet["outstanding"])
+    assert finance_plan(db, owner, MONTH).period.payroll.outstanding == Decimal("27500.45")
+    assert _confirm(api, {**row, "outstanding": "1"}).status_code == 409
+    assert _confirm(api, row).status_code == 204
+    assert _confirm(api, row).status_code == 409
+    assert Decimal(_sheet(api)["outstanding"]) == 0
+    assert client.manager_first_commission_collected_by == owner.id
+    assert paid.manager_first_commission_collected_by is None
+    assert case.executor_share_paid and case.manager_share_paid
+    assert api.post(f"/operating-expenses/{salary.id}/payments", json={
+        "period_month": START.isoformat(), "payment_date": TODAY.isoformat(), "amount": "20000",
+    }).status_code == 409
+    assert sorted(db.scalars(select(ExpensePayment.amount))) == [7000, 13000]
+    assert db.scalar(select(PayrollEntry)).paid_at
+    assert db.scalar(select(AuditLog).where(AuditLog.field_name == "payout_confirmed"))
+    assert api.put(link, json={**assignment, "previous_employee_id": str(owner.id),
+                               "employee_id": None}).status_code == 409
+
+
+def test_operator_and_manager_with_same_name_and_additional_visit(ledger):
+    db, owner, _, api = ledger
+    org = owner.organization_id
+    operator = User(organization_id=org, full_name=owner.full_name, role=UserRole.OPERATOR, password_hash="x")
+    db.add(operator)
+    db.flush()
+    contract = _client(owner, brought_by_id=operator.id)
+    case = CivilCase(organization_id=org, price=10000, full_name="Дело", appeal_date=TODAY, subject="Спор",
+                     concluding_manager_id=owner.id, assigned_executor_id=operator.id, brought_by_id=operator.id)
+
+    def visit(phone):
+        return ClientQuestionnaire(
+            organization_id=org, brought_by_id=operator.id, phone=phone,
+            showed_at=datetime(2026, 12, 16, 11, tzinfo=timezone.utc),
+        )
+
+    db.add_all([contract, visit("79001234567"), visit("79001234567"), case])
+    db.commit()
+    manager, row = _sheet(api)["employees"]
+    assert manager["id"] == str(owner.id) and Decimal(manager["outstanding"]) == 11000
+    assert row["id"] == str(operator.id) and Decimal(row["outstanding"]) == 4000
+    reasons = {e["reason"] for p in row["parts"] if p["source"] == "operator" for e in p["details"]}
+    assert reasons == {"Договор", "Явка", "Гражданское дело · 5%"}
+    assert _confirm(api, row).status_code == 204
+    assert case.executor_share_paid and not case.manager_share_paid
+    assert not contract.manager_first_commission_collected
+    db.add(visit("79001112233"))
+    db.commit()
+    row = _sheet(api)["employees"][1]
+    assert Decimal(row["operator"]) == 2500 and Decimal(row["outstanding"]) == 500
+    assert _confirm(api, row).status_code == 204
+    assert db.scalar(select(PayrollEntry)).amount == 2500
+    assert not db.scalar(select(ExpensePayment))
+
+
+def test_agent_payout_rejects_replaced_client_even_at_same_amount(ledger):
+    db, owner, _, api = ledger
+    first = _client(owner, source_agent_id=owner.id)
+    award = AgentAward(organization_id=owner.organization_id, agent_id=owner.id, month=MONTH, amount=500, points=2)
+    db.add_all([_payment(owner, first, 500), award])
+    db.commit()
+    old = _sheet(api)["employees"][0]
+    first.is_deleted = True
+    new = _client(owner, source_agent_id=owner.id)
+    db.add(_payment(owner, new, 500))
+    db.commit()
+    assert _confirm(api, old).status_code == 409
+    assert not new.agent_commission_collected and not award.paid_at
+    row = _sheet(api)["employees"][0]
+    assert Decimal(row["outstanding"]) == 10500
+    assert _confirm(api, row).status_code == 204
+    assert new.agent_commission_collected and new.manager_first_commission_collected
+    assert award.paid_by == owner.id
+
+
+def test_salary_assignment_scope_and_permissions(ledger):
+    db, owner, foreign, api = ledger
+    salary, rent, other = [
+        OperatingExpense(organization_id=person.organization_id, category=category, name="Статья", amount=100, pay_day=5)
+        for person, category in ((owner, ExpenseCategory.SALARY), (owner, ExpenseCategory.RENT),
+                                 (foreign, ExpenseCategory.SALARY))
+    ]
+    db.add_all([salary, rent, other, _client(owner)])
+    db.commit()
+    data = {"month": MONTH, "employee_id": str(owner.id), "previous_employee_id": None}
+    url = URL + "/salaries/"
+    assert api.put(url + str(rent.id), json=data).status_code == 404
+    assert api.put(url + str(other.id), json=data).status_code == 404
+    assert api.put(url + str(salary.id), json={**data, "employee_id": str(foreign.id)}).status_code == 404
+    assert api.put(url + str(salary.id), json=data).status_code == 204
+    assert api.put(url + str(salary.id), json={**data, "month": "2027-01", "employee_id": None,
+                                               "previous_employee_id": str(owner.id)}).status_code == 204
+    assert len(_sheet(api, "2027-01")["unassigned"]) == 1
+    row = _sheet(api)["employees"][0]
+    assert Decimal(row["salary"]) == 100
+    owner.role = UserRole.HEAD_MANAGER
+    assert api.get(URL + "/payouts", params={"month": MONTH}).status_code == 403
+    assert api.put(url + str(salary.id), json=data).status_code == 403
+    assert _confirm(api, row).status_code == 403
+
+
+def test_salary_period_future_payment_and_private_log(ledger):
+    db, owner, _, api = ledger
+    salary = OperatingExpense(organization_id=owner.organization_id, name="Фиксированная часть",
+                              category=ExpenseCategory.OTHER, expense_group=ExpenseGroup.SALARY_PROJECT,
+                              amount=10000, pay_day=10)
+    db.add(salary)
+    db.commit()
+    assert api.put(URL + f"/salaries/{salary.id}", json={
+        "month": MONTH, "employee_id": str(owner.id), "previous_employee_id": None,
+    }).status_code == 204
+    december = _sheet(api)["employees"][0]
+    january = _sheet(api, "2027-01")["employees"][0]
+    assert _confirm(api, january).status_code == 409
+    assert api.post(f"/operating-expenses/{salary.id}/payments", json={
+        "period_month": START.isoformat(), "payment_date": (TODAY + timedelta(days=1)).isoformat(),
+        "amount": "5000",
+    }).status_code == 201
+    assert _confirm(api, december).status_code == 409
+    assert list(db.scalars(select(ExpensePayment.amount))) == [5000]
+    log = "/audit-logs?entity_type=payroll"
+    assert api.get(log).json()[0]["field_name"] == "salary_assignment"
+    owner.role = UserRole.MANAGER
+    assert api.get(log).json() == []
 
 
 def test_prior_budget_and_advance_are_not_spent_twice(ledger):
